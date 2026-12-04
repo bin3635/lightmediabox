@@ -23,6 +23,33 @@ const VIDEO_EXTENSIONS = ['.mp4', '.mkv', '.avi', '.mov', '.webm'];
 const IMAGE_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.gif', '.webp'];
 const MEDIA_EXTENSIONS = [...VIDEO_EXTENSIONS, ...IMAGE_EXTENSIONS];
 
+/**
+ * OS 네이티브 stat 시스템 콜(Linux statx / Windows GetFileInformationByHandle)로
+ * 파일 추가일(생성 시각 우선, 미지원 FS는 ctime -> mtime 폴백)을 epoch ms로 반환
+ */
+export const getFileAddedAt = (filePath: string): number => {
+    try {
+        const stats = fs.statSync(filePath);
+        const ts = stats.birthtimeMs > 0 ? stats.birthtimeMs : (stats.ctimeMs || stats.mtimeMs);
+        return ts > 0 ? Math.floor(ts) : 0;
+    } catch {
+        return 0;
+    }
+};
+
+/**
+ * 폴더 수정일(mtime)을 epoch ms로 반환
+ */
+export const getDirModifiedAt = (dirPath: string): number => {
+    try {
+        const stats = fs.statSync(dirPath);
+        const ts = stats.mtimeMs || stats.ctimeMs || 0;
+        return ts > 0 ? Math.floor(ts) : 0;
+    } catch {
+        return 0;
+    }
+};
+
 class TaskQueue {
     private queue: (() => Promise<void>)[] = [];
     private running = 0;
@@ -234,9 +261,28 @@ const generateMissingThumbnails = async () => {
 const insertVideoStmt = db.prepare(`
   INSERT INTO videos (
     file_name, file_path, file_size, duration, 
-    resolution, video_codec, audio_codec, container_format, type
-  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    resolution, video_codec, audio_codec, container_format, type, file_added_at
+  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `);
+
+const backfillMissingFileAddedAt = () => {
+    try {
+        const rows = db.prepare('SELECT id, file_path FROM videos WHERE file_added_at IS NULL').all() as { id: number; file_path: string }[];
+        if (rows.length === 0) return;
+
+        const updateStmt = db.prepare('UPDATE videos SET file_added_at = ? WHERE id = ?');
+        const tx = db.transaction(() => {
+            for (const row of rows) {
+                const addedAt = getFileAddedAt(row.file_path);
+                if (addedAt > 0) updateStmt.run(addedAt, row.id);
+            }
+        });
+        tx();
+        console.log(`📅 기존 미디어 ${rows.length}건의 파일 추가일 정보를 동기화했습니다.`);
+    } catch (err) {
+        console.error('파일 추가일 동기화 오류:', err);
+    }
+};
 
 export const startScanner = () => {
     const { mediaDir } = getConfig();
@@ -254,6 +300,9 @@ export const startScanner = () => {
             if (fs.existsSync(legacyPath)) fs.unlinkSync(legacyPath);
         }
     }
+
+    // 기존 DB 레코드 중 file_added_at이 없는 항목 자동 채우기
+    backfillMissingFileAddedAt();
 
     console.log(`🔍 스캐너 시작: ${mediaDir} 폴더 감시 중...`);
 
@@ -312,6 +361,7 @@ export const startScanner = () => {
                     console.log(`🎬 새 미디어 감지됨: ${path.basename(filePath)}`);
                     const fileName = path.basename(filePath);
                     const metadata = await extractMetadata(filePath);
+                    const fileAddedAt = getFileAddedAt(filePath) || Date.now();
                     console.log(`✅ 메타데이터 추출 완료: ${fileName}`);
 
                     const mediaType = IMAGE_EXTENSIONS.includes(ext) ? 'image' : 'video';
@@ -327,7 +377,8 @@ export const startScanner = () => {
                             metadata.videoCodec,
                             metadata.audioCodec,
                             metadata.container,
-                            mediaType
+                            mediaType,
+                            fileAddedAt
                         );
                     });
 

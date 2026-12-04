@@ -18,6 +18,7 @@ db.exec(`
     audio_codec TEXT,
     container_format TEXT,
     type TEXT DEFAULT 'video',
+    file_added_at INTEGER,
     scanned_at DATETIME DEFAULT CURRENT_TIMESTAMP  
   );
 
@@ -76,7 +77,11 @@ try {
 } catch (err) { /* 이미 존재하는 경우 무시 */ }
 
 try {
-  db.exec('ALTER TABLE videos ADD COLUMN type TEXT DEFAULT \'video\';');
+  db.exec("ALTER TABLE videos ADD COLUMN type TEXT DEFAULT 'video';");
+} catch (err) { /* 이미 존재하는 경우 무시 */ }
+
+try {
+  db.exec('ALTER TABLE videos ADD COLUMN file_added_at INTEGER;');
 } catch (err) { /* 이미 존재하는 경우 무시 */ }
 
 console.log('✅ 데이터베이스 테이블 및 인덱스 초기화 완료');

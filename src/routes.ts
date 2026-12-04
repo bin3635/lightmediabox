@@ -7,7 +7,7 @@ import db from './db';
 import crypto from 'crypto';
 import { VideoRecord } from './types';
 import { getConfig, saveConfig } from './config';
-import { startScanner, stopScanner } from './scanner';
+import { startScanner, stopScanner, getFileAddedAt, getDirModifiedAt } from './scanner';
 import { getFfmpegPath, getFfmpegInfo, checkLatestRelease, updateFfmpeg, getUpdateState, onFfmpegUpdated } from './setup-ffmpeg';
 import { getLogs, clearLogs, logFfmpeg, LogFilterCategory } from './logger';
 
@@ -619,12 +619,31 @@ const VIDEO_EXTENSIONS = ['.mp4', '.mkv', '.avi', '.mov', '.webm'];
 const IMAGE_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.gif', '.webp'];
 const MEDIA_EXTENSIONS = [...VIDEO_EXTENSIONS, ...IMAGE_EXTENSIONS];
 
+const resolveVideoAddedAt = (video: any): number => {
+    if (typeof video.file_added_at === 'number' && video.file_added_at > 0) {
+        return video.file_added_at;
+    }
+    const statTs = video.file_path ? getFileAddedAt(video.file_path) : 0;
+    if (statTs > 0) {
+        try {
+            db.prepare('UPDATE videos SET file_added_at = ? WHERE id = ?').run(statTs, video.id);
+        } catch (e) {}
+        return statTs;
+    }
+    if (video.scanned_at) {
+        const parsed = Date.parse(String(video.scanned_at).replace(' ', 'T') + 'Z');
+        if (!isNaN(parsed)) return parsed;
+    }
+    return 0;
+};
+
 router.get('/videos', (req, res) => {
     const videos: any[] = db.prepare('SELECT * FROM videos ORDER BY id DESC').all();
     videos.forEach(video => {
         const hash = crypto.createHash('md5').update(video.id.toString()).digest('hex');
         const folderName = hash.substring(0, 2);
         video.thumbnail_url = `/thumbnails/${folderName}/${hash}.jpg`;
+        video.file_added_at = resolveVideoAddedAt(video);
     });
     res.json(videos);
 });
@@ -698,7 +717,8 @@ router.get('/browse', (req, res) => {
                     imageCount,
                     total_size: agg.total_size || 0,
                     max_duration: agg.max_duration || 0,
-                    max_resolution_value: maxResValue
+                    max_resolution_value: maxResValue,
+                    modified_at: getDirModifiedAt(absoluteFolderPath)
                 };
             });
 
@@ -714,6 +734,7 @@ router.get('/browse', (req, res) => {
                     const hash = crypto.createHash('md5').update(video.id.toString()).digest('hex');
                     const folderName = hash.substring(0, 2);
                     video.thumbnail_url = `/thumbnails/${folderName}/${hash}.jpg`;
+                    video.file_added_at = resolveVideoAddedAt(video);
                     videos.push(video);
                 }
             });

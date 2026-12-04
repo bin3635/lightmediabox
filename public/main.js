@@ -145,7 +145,7 @@ let currentImages = [];
 let currentImageIndex = -1;
 
 let currentViewMode = 'folder'; // 'folder' | 'video'
-let currentSortBy = 'name'; // 'name' | 'duration' | 'size' | 'resolution'
+let currentSortBy = 'name'; // 'name' | 'added' | 'duration' | 'size' | 'resolution'
 let currentSortOrder = 'asc'; // 'asc' | 'desc'
 let lastLoadedData = { folders: [], videos: [] };
 
@@ -276,6 +276,9 @@ function sortItems(items, isFolder = false) {
         } else if (currentSortBy === 'size') {
             valA = isFolder ? (a.total_size || 0) : (a.file_size || 0);
             valB = isFolder ? (b.total_size || 0) : (b.file_size || 0);
+        } else if (currentSortBy === 'added') {
+            valA = isFolder ? (a.modified_at || 0) : (a.file_added_at || 0);
+            valB = isFolder ? (b.modified_at || 0) : (b.file_added_at || 0);
         } else if (currentSortBy === 'resolution') {
             valA = isFolder ? (a.max_resolution_value || 0) : getResolutionValue(a.resolution);
             valB = isFolder ? (b.max_resolution_value || 0) : getResolutionValue(b.resolution);
@@ -283,7 +286,9 @@ function sortItems(items, isFolder = false) {
 
         if (valA < valB) return currentSortOrder === 'asc' ? -1 : 1;
         if (valA > valB) return currentSortOrder === 'asc' ? 1 : -1;
-        return 0;
+        const nameA = (isFolder ? a.name : a.file_name || "").toLowerCase();
+        const nameB = (isFolder ? b.name : b.file_name || "").toLowerCase();
+        return nameA.localeCompare(nameB);
     });
 }
 
@@ -489,6 +494,9 @@ function renderVideoChunk() {
             bitrateHtml = `<span>${mbps} Mbps</span>`;
         }
 
+        const addedDateText = formatDate(video.file_added_at);
+        const addedDateHtml = addedDateText ? `<div class="card-date">${addedDateText}</div>` : '';
+
         card.innerHTML = `
                     ${thumbHtml}
                     <div class="card-info">
@@ -498,6 +506,7 @@ function renderVideoChunk() {
                             ${resHtml}
                             ${bitrateHtml}
                         </div>
+                        ${addedDateHtml}
                     </div>
                 `;
 
@@ -1213,7 +1222,9 @@ settingsTabs.forEach(tab => {
 
 // 패스키 포맷 헬퍼
 function formatDate(dateStr) {
+    if (!dateStr) return '';
     const d = new Date(dateStr);
+    if (isNaN(d.getTime())) return '';
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 

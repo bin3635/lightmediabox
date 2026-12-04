@@ -456,6 +456,14 @@ img.thumb-bg {
     gap: 8px;
 }
 
+.card-date {
+    font-size: 11px;
+    color: rgba(161, 161, 170, 0.82);
+    margin-top: 3px;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.01em;
+}
+
 .empty-grid {
     grid-column: 1 / -1;
     text-align: center;
@@ -1272,6 +1280,21 @@ video {
         padding: 16px;
         gap: 16px;
         grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+    }
+
+    .card-info {
+        padding: 14px 10px 8px;
+    }
+
+    .card-meta {
+        font-size: 11px;
+        gap: 6px;
+        flex-wrap: wrap;
+    }
+
+    .card-date {
+        font-size: 10px;
+        margin-top: 2px;
     }
 
     .media-info h3 {
