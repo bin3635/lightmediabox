@@ -1665,3 +1665,241 @@ google-cast-launcher { --connected-color: #fff; --disconnected-color: #fff; widt
     border: 1px solid rgba(148, 163, 184, 0.25);
     color: #94a3b8;
 }
+
+/* ─── 로그 탭 스타일 ─── */
+.settings-layout {
+    transition: width 0.2s ease, transform 0.3s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+}
+
+.settings-layout.logs-wide {
+    width: 840px;
+    max-width: 94vw;
+}
+
+.logs-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 14px;
+    padding-right: 32px;
+}
+
+.logs-autorefresh-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: rgba(255, 255, 255, 0.7);
+    cursor: pointer;
+    user-select: none;
+}
+
+.logs-autorefresh-toggle input[type="checkbox"] {
+    accent-color: #8b5cf6;
+    cursor: pointer;
+    margin: 0;
+}
+
+.logs-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-bottom: 12px;
+}
+
+.logs-filter-group {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
+    background: rgba(0, 0, 0, 0.28);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 8px;
+    padding: 3px;
+}
+
+.logs-filter-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: transparent;
+    border: none;
+    color: #a1a1aa;
+    padding: 6px 10px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background 0.15s ease, color 0.15s ease;
+    white-space: nowrap;
+}
+
+.logs-filter-btn:hover {
+    color: #fff;
+    background: rgba(255, 255, 255, 0.06);
+}
+
+.logs-filter-btn.active {
+    background: rgba(139, 92, 246, 0.25);
+    color: #c4b5fd;
+    font-weight: 600;
+}
+
+.logs-count-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 18px;
+    padding: 1px 5px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.08);
+    color: inherit;
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+}
+
+.logs-filter-btn.active .logs-count-badge {
+    background: rgba(139, 92, 246, 0.35);
+    color: #ede9fe;
+}
+
+.logs-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.logs-action-btn {
+    padding: 6px 10px;
+    font-size: 12px;
+    font-weight: 500;
+    border-radius: 6px;
+}
+
+.logs-clear-btn:hover {
+    background: rgba(239, 68, 68, 0.22);
+    color: #fca5a5;
+}
+
+.logs-viewer {
+    background: rgba(0, 0, 0, 0.45);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 10px;
+    height: 360px;
+    overflow-y: auto;
+    padding: 10px 12px;
+    font-family: 'SF Mono', Consolas, Monaco, 'Courier New', monospace;
+    font-size: 12px;
+    line-height: 1.55;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.logs-empty {
+    margin: auto;
+    color: #71717a;
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    font-size: 13px;
+    text-align: center;
+    padding: 24px 0;
+}
+
+.log-entry {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 3px 6px;
+    border-radius: 5px;
+    transition: background 0.1s ease;
+}
+
+.log-entry:hover {
+    background: rgba(255, 255, 255, 0.04);
+}
+
+.log-entry.level-warn {
+    background: rgba(245, 158, 11, 0.07);
+}
+
+.log-entry.level-error {
+    background: rgba(239, 68, 68, 0.1);
+}
+
+.log-time {
+    flex-shrink: 0;
+    color: #71717a;
+    font-variant-numeric: tabular-nums;
+    user-select: none;
+}
+
+.log-cat {
+    flex-shrink: 0;
+    display: inline-block;
+    padding: 0 6px;
+    border-radius: 4px;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+    line-height: 18px;
+    user-select: none;
+}
+
+.log-cat-server {
+    background: rgba(59, 130, 246, 0.18);
+    color: #93c5fd;
+    border: 1px solid rgba(59, 130, 246, 0.32);
+}
+
+.log-cat-ffmpeg {
+    background: rgba(139, 92, 246, 0.22);
+    color: #c4b5fd;
+    border: 1px solid rgba(139, 92, 246, 0.38);
+}
+
+.log-msg {
+    flex: 1;
+    min-width: 0;
+    color: #e4e4e7;
+    white-space: pre-wrap;
+    word-break: break-word;
+    overflow-wrap: anywhere;
+}
+
+.log-entry.level-warn .log-msg {
+    color: #fcd34d;
+}
+
+.log-entry.level-error .log-msg {
+    color: #fca5a5;
+}
+
+@media (max-width: 768px) {
+    .settings-layout.logs-wide {
+        width: 100%;
+        max-width: 90%;
+    }
+
+    .logs-header {
+        padding-right: 0;
+    }
+
+    .logs-actions {
+        width: 100%;
+        justify-content: flex-end;
+    }
+
+    .logs-viewer {
+        height: 46dvh;
+        font-size: 11px;
+        padding: 8px;
+    }
+
+    .log-entry {
+        gap: 6px;
+        padding: 3px 4px;
+    }
+}

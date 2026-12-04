@@ -7,6 +7,7 @@ import { getFfmpegPath, getFfprobePath } from './setup-ffmpeg';
 import db from './db';
 import crypto from 'crypto';
 import { getConfig } from './config';
+import { logFfmpeg } from './logger';
 
 const execFileAsync = promisify(execFile);
 
@@ -111,7 +112,7 @@ const extractMetadata = async (filePath: string): Promise<any> => {
         };
     } catch (err: any) {
         const firstLine = (err?.stderr || err?.message || String(err)).split(/\r?\n/)[0];
-        console.warn(`⚠️ 메타데이터 추출 실패 (강제 등록됨): ${path.basename(filePath)} - ${firstLine}`);
+        logFfmpeg('warn', `⚠️ [FFprobe] 메타데이터 추출 실패 (강제 등록됨): ${path.basename(filePath)} - ${firstLine}`);
         let size = 0;
         try { size = fs.statSync(filePath).size; } catch (e) { }
         return {
@@ -185,13 +186,13 @@ const generateThumbnail = async (filePath: string, id: number | bigint, videoCod
 
         if (fs.existsSync(tmpPath) && fs.statSync(tmpPath).size > 0) {
             fs.renameSync(tmpPath, thumbInfo.absolutePath);
-            console.log(`🖼️ 썸네일 생성 완료 (${isImage ? '이미지' : '비디오'}): ${thumbInfo.url}`);
+            logFfmpeg('info', `🖼️ 썸네일 생성 완료 (${isImage ? '이미지' : '비디오'}): ${thumbInfo.url}`);
         } else {
             throw new Error('썸네일 파일이 생성되지 않았습니다.');
         }
     } catch (err: any) {
         const errMsg = (err?.stderr || err?.message || String(err)).trim().split(/\r?\n/)[0];
-        console.error(`❌ 썸네일 생성 실패 (${isImage ? '이미지' : '비디오'}, ${filePath}):`, errMsg);
+        logFfmpeg('error', `❌ 썸네일 생성 실패 (${isImage ? '이미지' : '비디오'}, ${filePath}): ${errMsg}`);
         if (fs.existsSync(tmpPath)) {
             try { fs.unlinkSync(tmpPath); } catch (e) {}
         }
@@ -384,6 +385,6 @@ export const stopScanner = async () => {
     if (watcher) {
         await watcher.close();
         watcher = null;
-        console.log('?? ��ĳ�� ���ð� �����Ǿ����ϴ�.');
+        console.log('🛑 스캐너 감시가 중지되었습니다.');
     }
 };

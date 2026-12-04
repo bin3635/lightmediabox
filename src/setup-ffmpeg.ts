@@ -4,6 +4,7 @@ import os from 'os';
 import { execSync, execFile } from 'child_process';
 import { promisify } from 'util';
 import https from 'https';
+import { logFfmpeg } from './logger';
 
 const execFileAsync = promisify(execFile);
 
@@ -239,8 +240,8 @@ export const getFfmpegInfo = (): FfmpegInfo => {
                 }, null, 2));
             } catch (e) { }
         }
-    } catch (e) {
-        console.warn('ffmpeg 버전 확인 실패:', e);
+    } catch (e: any) {
+        logFfmpeg('warn', `ffmpeg 버전 확인 실패: ${e?.message || e}`);
     }
 
     return {
@@ -330,8 +331,8 @@ export const checkLatestRelease = async (force: boolean = false): Promise<Ffmpeg
             latestCache = { info: result, timestamp: now };
             return result;
         }
-    } catch (err) {
-        console.warn('GitHub API 확인 실패, 미러 확인 시도:', err);
+    } catch (err: any) {
+        logFfmpeg('warn', `GitHub API 확인 실패, 미러 확인 시도: ${err?.message || err}`);
     }
 
     // GitHub API 실패 시 repo.jellyfin.org 미러 체크 폴백
@@ -372,8 +373,8 @@ export const checkLatestRelease = async (force: boolean = false): Promise<Ffmpeg
                 }
             }
         }
-    } catch (err) {
-        console.warn('미러 확인 실패:', err);
+    } catch (err: any) {
+        logFfmpeg('warn', `미러 확인 실패: ${err?.message || err}`);
     }
 
     // 최종 실패 시
@@ -415,6 +416,8 @@ export const updateFfmpeg = async (): Promise<{ success: boolean; message: strin
         if (!latest.downloadUrl) {
             throw new Error('현재 환경에 적합한 Jellyfin-FFmpeg 다운로드 파일을 찾을 수 없습니다.');
         }
+
+        logFfmpeg('info', `⬇️ Jellyfin-FFmpeg v${latest.latestVersion} 업데이트 다운로드 시작`);
 
         updateState = {
             isUpdating: true,
@@ -522,7 +525,6 @@ export const updateFfmpeg = async (): Promise<{ success: boolean; message: strin
         resolvedFfmpegPath = localFfmpeg;
         resolvedFfprobePath = localFfprobe;
 
-
         // 임시 정리
         if (fs.existsSync(extractTempPath)) fs.rmSync(extractTempPath, { recursive: true, force: true });
         if (fs.existsSync(archivePath)) fs.unlinkSync(archivePath);
@@ -540,19 +542,23 @@ export const updateFfmpeg = async (): Promise<{ success: boolean; message: strin
             message: `성공적으로 v${latest.latestVersion} 버전으로 업데이트되었습니다.`
         };
 
+        logFfmpeg('info', `✅ Jellyfin-FFmpeg v${latest.latestVersion} 업데이트 완료`);
+
         return {
             success: true,
             message: updateState.message,
             version: latest.latestVersion
         };
     } catch (err: any) {
+        const errMsg = err.message || String(err);
         updateState = {
             isUpdating: false,
             step: 'error',
             percent: 0,
             message: '업데이트 중 오류가 발생했습니다.',
-            error: err.message || String(err)
+            error: errMsg
         };
+        logFfmpeg('error', `❌ Jellyfin-FFmpeg 업데이트 실패: ${errMsg}`);
         throw err;
     }
 };
@@ -568,7 +574,7 @@ export const setupFfmpeg = async () => {
 
     // 1. 이미 다운로드된 로컬 jellyfin-ffmpeg 확인
     if (fs.existsSync(localFfmpeg) && fs.existsSync(localFfprobe)) {
-        console.log('✅ 로컬 jellyfin-ffmpeg 및 ffprobe를 사용합니다.');
+        logFfmpeg('info', '✅ 로컬 jellyfin-ffmpeg 및 ffprobe를 사용합니다.');
         resolvedFfmpegPath = localFfmpeg;
         resolvedFfprobePath = localFfprobe;
         getFfmpegInfo(); // version.json 생성 유도
@@ -584,7 +590,7 @@ export const setupFfmpeg = async () => {
             const ffmpegP = systemJellyfinFfmpegPaths[i];
             const ffprobeP = systemJellyfinFfprobePaths[i];
             if (fs.existsSync(ffmpegP) && fs.existsSync(ffprobeP)) {
-                console.log(`🚀 시스템 최적화 jellyfin-ffmpeg 인코더를 사용합니다. (${ffmpegP})`);
+                logFfmpeg('info', `🚀 시스템 최적화 jellyfin-ffmpeg 인코더를 사용합니다. (${ffmpegP})`);
                 resolvedFfmpegPath = ffmpegP;
                 resolvedFfprobePath = ffprobeP;
                 return;
@@ -593,7 +599,7 @@ export const setupFfmpeg = async () => {
     }
 
     // 3. 로컬/시스템에 jellyfin-ffmpeg가 없으면 100% 최신 포터블 바이너리를 다운로드
-    console.log(`⬇️ jellyfin-ffmpeg 최적화 포터블 인코더를 다운로드 중입니다... (${platform})`);
+    logFfmpeg('info', `⬇️ jellyfin-ffmpeg 최적화 포터블 인코더를 다운로드 중입니다... (${platform})`);
 
     if (!fs.existsSync(FFMPEG_DIR)) fs.mkdirSync(FFMPEG_DIR, { recursive: true });
     const extractTempPath = path.join(process.cwd(), 'ffmpeg-temp');
@@ -610,7 +616,7 @@ export const setupFfmpeg = async () => {
 
         await downloadFile(zipUrl, zipPath);
 
-        console.log('📦 jellyfin-ffmpeg 압축을 해제하는 중입니다...');
+        logFfmpeg('info', '📦 jellyfin-ffmpeg 압축을 해제하는 중입니다...');
         execSync(`powershell -Command "Expand-Archive -Path '${zipPath}' -DestinationPath '${extractTempPath}' -Force"`, { stdio: 'inherit' });
 
         const foundFfmpeg = findFileRecursive(extractTempPath, 'ffmpeg.exe');
@@ -640,7 +646,7 @@ export const setupFfmpeg = async () => {
 
         await downloadFile(tarUrl, tarPath);
 
-        console.log(`📦 jellyfin-ffmpeg (${platform}) 압축을 해제하는 중입니다...`);
+        logFfmpeg('info', `📦 jellyfin-ffmpeg (${platform}) 압축을 해제하는 중입니다...`);
         execSync(`tar -xf "${tarPath}" -C "${extractTempPath}"`, { stdio: 'inherit' });
 
         const foundFfmpeg = findFileRecursive(extractTempPath, 'ffmpeg');
@@ -669,5 +675,5 @@ export const setupFfmpeg = async () => {
 
     resolvedFfmpegPath = localFfmpeg;
     resolvedFfprobePath = localFfprobe;
-    console.log('🚀 jellyfin-ffmpeg 최적화 인코더 설치가 완료되었습니다.');
+    logFfmpeg('info', '🚀 jellyfin-ffmpeg 최적화 인코더 설치가 완료되었습니다.');
 };

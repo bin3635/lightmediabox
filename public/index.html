@@ -101,6 +101,7 @@
                     <button class="settings-tab" data-target="settings-ffmpeg">FFmpeg</button>
                     <button class="settings-tab" data-target="settings-transcoding">트랜스코딩</button>
                     <button class="settings-tab" data-target="settings-speedtest">속도 측정</button>
+                    <button class="settings-tab" data-target="settings-logs">로그</button>
                 </div>
             </div>
             <div class="settings-main">
@@ -288,13 +289,13 @@
                         </div>
                     </div>
 
-                        <div style="margin-top: 24px;">
-                            <button class="btn-primary btn-settings-save">변경사항 저장</button>
-                            <div style="margin-top: 16px; font-size: 13px; color: rgba(255,255,255,0.5);">
-                                이 변경 사항은 다음 영상부터 적용됩니다.
-                            </div>
+                    <div style="margin-top: 24px;">
+                        <button class="btn-primary btn-settings-save">변경사항 저장</button>
+                        <div style="margin-top: 16px; font-size: 13px; color: rgba(255,255,255,0.5);">
+                            이 변경 사항은 다음 영상부터 적용됩니다.
                         </div>
                     </div>
+                </div>
 
                 <!-- 속도 측정 패널 -->
                 <div id="settings-speedtest" class="settings-pane">
@@ -315,7 +316,40 @@
                         <div style="font-size: 32px; font-weight: 600; color: #fff;" id="speedtest-mbps">0.0 <span style="font-size: 16px; color: rgba(255,255,255,0.5); font-weight: 400;">Mbps</span></div>
                     </div>
                 </div>
-            </div>
+
+                <!-- 로그 패널 -->
+                <div id="settings-logs" class="settings-pane">
+                    <div class="logs-header">
+                        <h3 style="margin: 0;">로그</h3>
+                        <label class="logs-autorefresh-toggle">
+                            <input type="checkbox" id="logs-auto-refresh" checked>
+                            <span>실시간 갱신</span>
+                        </label>
+                    </div>
+
+                    <div class="logs-toolbar">
+                        <div class="logs-filter-group" role="tablist" aria-label="로그 필터">
+                            <button type="button" class="logs-filter-btn active" data-category="all">
+                                전체 로그 <span class="logs-count-badge" id="logs-count-all">0</span>
+                            </button>
+                            <button type="button" class="logs-filter-btn" data-category="server">
+                                서버 로그 <span class="logs-count-badge" id="logs-count-server">0</span>
+                            </button>
+                            <button type="button" class="logs-filter-btn" data-category="ffmpeg">
+                                FFmpeg 로그 <span class="logs-count-badge" id="logs-count-ffmpeg">0</span>
+                            </button>
+                        </div>
+                        <div class="logs-actions">
+                            <button type="button" id="btn-logs-refresh" class="btn-secondary logs-action-btn" title="새로고침">새로고침</button>
+                            <button type="button" id="btn-logs-copy" class="btn-secondary logs-action-btn" title="표시된 로그 복사">복사</button>
+                            <button type="button" id="btn-logs-clear" class="btn-secondary logs-action-btn logs-clear-btn" title="현재 필터 로그 비우기">비우기</button>
+                        </div>
+                    </div>
+
+                    <div id="logs-viewer" class="logs-viewer" aria-live="polite">
+                        <div class="logs-empty">로그를 불러오는 중...</div>
+                    </div>
+                </div>
             </div>
         </div>
     </div>

@@ -9,6 +9,7 @@ import { VideoRecord } from './types';
 import { getConfig, saveConfig } from './config';
 import { startScanner, stopScanner } from './scanner';
 import { getFfmpegPath, getFfmpegInfo, checkLatestRelease, updateFfmpeg, getUpdateState, onFfmpegUpdated } from './setup-ffmpeg';
+import { getLogs, clearLogs, logFfmpeg, LogFilterCategory } from './logger';
 
 const router = express.Router();
 const HLS_TEMP_DIR = path.resolve(process.cwd(), 'hls_temp');
@@ -105,7 +106,7 @@ const getCompiledEncoders = (): Promise<Set<string>> => {
         if (availableEncoders) return resolve(availableEncoders);
         cp.execFile(getFfmpegPath(), ['-hide_banner', '-encoders'], { timeout: 5000, maxBuffer: 4 * 1024 * 1024 }, (err, stdout) => {
             if (err || !stdout) {
-                console.error('인코더 목록 조회 실패:', err?.message);
+                logFfmpeg('error', `인코더 목록 조회 실패: ${err?.message || 'unknown'}`);
                 return resolve(new Set());
             }
             const parsed = new Set<string>();
@@ -317,7 +318,7 @@ const cleanupStream = (id: string, quality?: string, deleteFiles: boolean = true
         const stream = activeStreams[key];
         if (!stream) continue;
         if (stream.command) {
-            if (!quality) console.log(`🛑 [ID: ${id}] 자원 확보를 위해 기존 인코더 프로세스 강제 종료: ${key}`);
+            if (!quality) logFfmpeg('info', `🛑 [ID: ${id}] 자원 확보를 위해 기존 인코더 프로세스 강제 종료: ${key}`);
             killEncoderProcess(stream.command);
             delete stream.command;
             stoppedAny = true;
@@ -519,12 +520,12 @@ router.post('/settings/ffmpeg/update', async (req, res) => {
 
         // 비동기로 업데이트 진행 시작
         updateFfmpeg().catch(err => {
-            console.error('FFmpeg 백그라운드 업데이트 오류:', err);
+            logFfmpeg('error', `FFmpeg 백그라운드 업데이트 오류: ${err?.message || err}`);
         });
 
         res.json({ success: true, message: 'FFmpeg 업데이트가 시작되었습니다.' });
     } catch (e: any) {
-        console.error('FFmpeg 업데이트 시작 실패:', e);
+        logFfmpeg('error', `FFmpeg 업데이트 시작 실패: ${e?.message || e}`);
         res.status(500).json({ error: e.message || '업데이트를 시작하지 못했습니다.' });
     }
 });
@@ -533,6 +534,25 @@ router.post('/settings/ffmpeg/update', async (req, res) => {
 router.get('/settings/ffmpeg/progress', (req, res) => {
     const state = getUpdateState();
     res.json(state);
+});
+
+// ─── API: 서버 / FFmpeg 로그 조회 및 초기화 ───
+const parseLogCategory = (raw: unknown): LogFilterCategory => {
+    if (raw === 'server' || raw === 'ffmpeg') return raw;
+    return 'all';
+};
+
+router.get('/settings/logs', (req, res) => {
+    const category = parseLogCategory(req.query.category);
+    const afterId = req.query.afterId ? parseInt(String(req.query.afterId), 10) : 0;
+    const limit = req.query.limit ? parseInt(String(req.query.limit), 10) : 500;
+    res.json(getLogs({ category, afterId, limit }));
+});
+
+router.delete('/settings/logs', (req, res) => {
+    const category = parseLogCategory(req.query.category);
+    clearLogs(category);
+    res.json({ success: true, ...getLogs({ category }) });
 });
 
 router.get('/system-browse', (req, res) => {
@@ -797,7 +817,7 @@ router.get('/video/:id/direct', (req, res) => {
 router.post('/hls/:id/stop', (req, res) => {
     const { id } = req.params;
     if (cleanupStream(id, undefined, false)) {
-        console.log(`[종료 요청] 비디오 ID: ${id} 인코딩 중지 (임시 폴더는 유지)`);
+        logFfmpeg('info', `[종료 요청] 비디오 ID: ${id} 인코딩 중지 (임시 폴더는 유지)`);
     }
     res.sendStatus(200);
 });
@@ -814,7 +834,7 @@ router.get('/hls/:id/:quality/index.m3u8', (req, res) => {
     const streamKey = getStreamKey(id, quality);
     for (const key of Object.keys(activeStreams)) {
         if (key.startsWith(`${id}_`) && key !== streamKey && activeStreams[key]?.command) {
-            console.log(`[화질 변경 감지] 자원 확보를 위해 기존 인코딩 강제 종료: ${key}`);
+            logFfmpeg('info', `[화질 변경 감지] 자원 확보를 위해 기존 인코딩 강제 종료: ${key}`);
             cleanupStream(id, key.substring(id.toString().length + 1), false);
         }
     }
@@ -864,7 +884,7 @@ router.get('/hls/:id/:quality/:file', async (req, res) => {
         const isSequential = isSequentialSegmentRequest(streamKey, seq, outDir);
 
         if (!isSequential && activeStreams[streamKey]?.command) {
-            console.log(`🚀 탐색 감지됨: 기존 인코더 종료 및 seq=${seq} 부터 재시작`);
+            logFfmpeg('info', `🚀 탐색 감지됨: 기존 인코더 종료 및 seq=${seq} 부터 재시작`);
             killEncoderProcess(activeStreams[streamKey].command);
             delete activeStreams[streamKey].command;
             activeStreams[streamKey].launching = false;
@@ -882,7 +902,7 @@ router.get('/hls/:id/:quality/:file', async (req, res) => {
 
             try {
                 const startTime = seq * SEGMENT_TIME;
-                console.log(`🎬 [ID: ${id}] ${quality} 화질 인코딩 시작 (seq=${seq}, time=${startTime}s)`);
+                logFfmpeg('info', `🎬 [ID: ${id}] ${quality} 화질 인코딩 시작 (seq=${seq}, time=${startTime}s)`);
 
                 const { width: originalWidth, height: originalHeight } = parseResolution(video.resolution);
                 const { needsScale, targetHeight, targetBitrate, applyScaleFilter } = parseQualitySpec(quality, originalHeight);
@@ -894,13 +914,13 @@ router.get('/hls/:id/:quality/:file', async (req, res) => {
                 } catch (e) {}
 
                 if (!(await checkEncoder(vCodec))) {
-                    console.warn(`⚠️ [ID: ${id}] ${quality} 화질 인코딩 중 선택된 인코더(${vCodec})를 지원하지 않아 libx264로 자동 전환합니다.`);
+                    logFfmpeg('warn', `⚠️ [ID: ${id}] ${quality} 화질 인코딩 중 선택된 인코더(${vCodec})를 지원하지 않아 libx264로 자동 전환합니다.`);
                     vCodec = 'libx264';
                 }
 
                 const isHardwareEncoder = vCodec !== 'libx264' && vCodec !== 'copy';
                 if (isHardwareEncoder && (originalWidth > 4096 || originalHeight > 2160)) {
-                    console.log(`⚠️ [ID: ${id}] 해상도(${video.resolution})가 하드웨어 인코더(${vCodec}) 한계를 초과하여 libx264로 자동 하향합니다.`);
+                    logFfmpeg('warn', `⚠️ [ID: ${id}] 해상도(${video.resolution})가 하드웨어 인코더(${vCodec}) 한계를 초과하여 libx264로 자동 하향합니다.`);
                     vCodec = 'libx264';
                 }
 
@@ -976,28 +996,42 @@ router.get('/hls/:id/:quality/:file', async (req, res) => {
                         windowsHide: true,
                     });
 
-                    console.log(`✅ [${quality}] 실행 명령어:`, `${ffmpegBin} ${args.join(' ')}`);
+                    logFfmpeg('info', `✅ [${quality}] 실행 명령어: ${ffmpegBin} ${args.join(' ')}`);
+
+                    const isProgressLine = (line: string) =>
+                        /^(frame|size)=\s*\d+/i.test(line) && (line.includes('time=') || line.includes('fps='));
 
                     let lastStderrLine = '';
+                    let stderrRemainder = '';
+                    const processStderrLine = (rawLine: string) => {
+                        const trimmed = rawLine.trim();
+                        if (!trimmed || isProgressLine(trimmed)) return;
+                        lastStderrLine = trimmed;
+                        const lower = trimmed.toLowerCase();
+                        if (lower.includes('error') && !lower.includes('configuration:') && !lower.includes('hwaccel initialisation returned error')) {
+                            logFfmpeg('error', `❌ [${quality}] FFmpeg 에러: ${trimmed}`, true);
+                        } else if (lower.includes('warning') || lower.includes('deprecated')) {
+                            logFfmpeg('warn', `[${quality}] ${trimmed}`, false);
+                        } else {
+                            logFfmpeg('info', `[${quality}] ${trimmed}`, false);
+                        }
+                    };
+
                     proc.stderr?.on('data', (chunk: Buffer) => {
-                        const text = chunk.toString();
-                        for (const line of text.split(/\r?\n/)) {
-                            const trimmed = line.trim();
-                            if (!trimmed) continue;
-                            lastStderrLine = trimmed;
-                            const lower = trimmed.toLowerCase();
-                            if (lower.includes('error') && !lower.includes('configuration:') && !lower.includes('hwaccel initialisation returned error')) {
-                                console.error(`❌ [${quality}] FFmpeg 에러:`, trimmed);
-                            }
+                        const text = stderrRemainder + chunk.toString();
+                        const parts = text.split(/\r\n|\n|\r/);
+                        stderrRemainder = parts.pop() || '';
+                        for (const part of parts) {
+                            processStderrLine(part);
                         }
                     });
 
                     const handleFailure = (reason: string, isKilled: boolean) => {
-                        if (!isKilled) console.error(`❌ [${quality}] 인코딩 실패 (${targetVCodec}):`, reason);
+                        if (!isKilled) logFfmpeg('error', `❌ [${quality}] 인코딩 실패 (${targetVCodec}): ${reason}`);
                         if (activeStreams[streamKey]?.command === proc) {
                             delete activeStreams[streamKey].command;
                             if (!isKilled && allowFallback && targetVCodec !== 'libx264' && targetVCodec !== 'copy' && !fs.existsSync(filePath)) {
-                                console.warn(`⚠️ [ID: ${id}] 하드웨어 인코더(${targetVCodec}) 런타임 실패로 libx264로 자동 폴백합니다.`);
+                                logFfmpeg('warn', `⚠️ [ID: ${id}] 하드웨어 인코더(${targetVCodec}) 런타임 실패로 libx264로 자동 폴백합니다.`);
                                 launchEncoder('libx264', false);
                             }
                         }
@@ -1005,9 +1039,13 @@ router.get('/hls/:id/:quality/:file', async (req, res) => {
 
                     proc.on('error', (err) => handleFailure(err.message, killedProcesses.has(proc)));
                     proc.on('close', (code, signal) => {
+                        if (stderrRemainder) {
+                            processStderrLine(stderrRemainder);
+                            stderrRemainder = '';
+                        }
                         if (code === 0) {
                             if (activeStreams[streamKey]?.command === proc) delete activeStreams[streamKey].command;
-                            console.log(`✅ [ID: ${id}] ${quality} 전체 인코딩 완료`);
+                            logFfmpeg('info', `✅ [ID: ${id}] ${quality} 전체 인코딩 완료`);
                         } else {
                             const isKilled = killedProcesses.has(proc) || signal === 'SIGKILL';
                             handleFailure(lastStderrLine || `exit code ${code} (signal: ${signal || 'none'})`, isKilled);

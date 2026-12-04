@@ -1,3 +1,4 @@
+import { initLogger, logFfmpeg } from './logger';
 import express from 'express';
 import session from 'express-session';
 import crypto from 'crypto';
@@ -11,6 +12,8 @@ import db from './db';
 import jwt from 'jsonwebtoken';
 
 import { setupFfmpeg } from './setup-ffmpeg';
+
+initLogger();
 
 const SqliteStore = require('better-sqlite3-session-store')(session);
 
@@ -132,6 +135,6 @@ setupFfmpeg().then(() => {
         console.log(`🚀 미디어 서버가 http://localhost:${PORT} 에서 실행 중입니다.`);
     });
 }).catch(err => {
-    console.error('❌ ffmpeg 초기화 실패:', err);
+    logFfmpeg('error', `❌ ffmpeg 초기화 실패: ${err?.message || err}`);
     process.exit(1);
 });

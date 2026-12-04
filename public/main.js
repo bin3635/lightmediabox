@@ -1183,16 +1183,30 @@ const inputMediaDir = document.getElementById('input-media-dir');
 const settingsTabs = document.querySelectorAll('.settings-tab');
 const settingsPanes = document.querySelectorAll('.settings-pane');
 
+const settingsLayoutEl = document.querySelector('.settings-layout');
+
 settingsTabs.forEach(tab => {
     tab.addEventListener('click', () => {
         settingsTabs.forEach(t => t.classList.remove('active'));
         settingsPanes.forEach(p => p.classList.remove('active'));
 
         tab.classList.add('active');
-        document.getElementById(tab.dataset.target).classList.add('active');
+        const targetId = tab.dataset.target;
+        document.getElementById(targetId).classList.add('active');
 
-        if (tab.dataset.target === 'settings-ffmpeg') {
+        if (settingsLayoutEl) {
+            settingsLayoutEl.classList.toggle('logs-wide', targetId === 'settings-logs');
+        }
+
+        if (targetId === 'settings-ffmpeg') {
             loadFfmpegSettings();
+        }
+
+        if (targetId === 'settings-logs') {
+            loadLogs({ reset: true });
+            startLogsPolling();
+        } else {
+            stopLogsPolling();
         }
     });
 });
@@ -1684,12 +1698,23 @@ btnSettings.onclick = async () => {
         loadFfmpegSettings();
 
         settingsModal.classList.add('visible');
+
+        const activeTab = document.querySelector('.settings-tab.active');
+        const isLogsActive = activeTab && activeTab.dataset.target === 'settings-logs';
+        if (settingsLayoutEl) {
+            settingsLayoutEl.classList.toggle('logs-wide', Boolean(isLogsActive));
+        }
+        if (isLogsActive) {
+            loadLogs({ reset: true });
+            startLogsPolling();
+        }
     } catch (err) {
         console.error('설정 로드 실패', err);
     }
 };
 
 btnSettingsClose.onclick = () => {
+    stopLogsPolling();
     settingsModal.classList.remove('visible');
 };
 
@@ -1709,6 +1734,7 @@ btnSettingsSaves.forEach(btn => {
 
         try {
             showLoading('설정을 적용하고 있습니다...');
+            stopLogsPolling();
             settingsModal.classList.remove('visible');
 
             const resConfig = await fetch('/api/config', {
@@ -2139,5 +2165,261 @@ if (btnStartSpeedTest) {
         };
 
         xhr.send();
+    });
+}
+
+// ─── 로그 탭 로직 ───
+const logsViewerEl = document.getElementById('logs-viewer');
+const logsFilterBtns = document.querySelectorAll('.logs-filter-btn');
+const logsAutoRefreshCheckbox = document.getElementById('logs-auto-refresh');
+const btnLogsRefresh = document.getElementById('btn-logs-refresh');
+const btnLogsCopy = document.getElementById('btn-logs-copy');
+const btnLogsClear = document.getElementById('btn-logs-clear');
+const logsCountAllEl = document.getElementById('logs-count-all');
+const logsCountServerEl = document.getElementById('logs-count-server');
+const logsCountFfmpegEl = document.getElementById('logs-count-ffmpeg');
+
+let currentLogCategory = 'all';
+let logsLastId = 0;
+let logsClearVersion = -1;
+let renderedLogs = [];
+let logsPollingTimer = null;
+let isLogsFetching = false;
+let logsRequestSeq = 0;
+
+const MAX_RENDERED_LOGS = 1000;
+
+function formatLogTime(isoStr) {
+    const d = new Date(isoStr);
+    if (isNaN(d.getTime())) return '--:--:--';
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mm = String(d.getMinutes()).padStart(2, '0');
+    const ss = String(d.getSeconds()).padStart(2, '0');
+    return hh + ':' + mm + ':' + ss;
+}
+
+function isLogsTabVisible() {
+    const pane = document.getElementById('settings-logs');
+    return Boolean(settingsModal?.classList.contains('visible') && pane?.classList.contains('active'));
+}
+
+function updateLogCounts(counts) {
+    if (!counts) return;
+    if (logsCountAllEl) logsCountAllEl.textContent = String(counts.all ?? 0);
+    if (logsCountServerEl) logsCountServerEl.textContent = String(counts.server ?? 0);
+    if (logsCountFfmpegEl) logsCountFfmpegEl.textContent = String(counts.ffmpeg ?? 0);
+}
+
+function createLogEntryElement(entry) {
+    const row = document.createElement('div');
+    row.className = 'log-entry level-' + (entry.level || 'info');
+
+    const timeSpan = document.createElement('span');
+    timeSpan.className = 'log-time';
+    timeSpan.textContent = formatLogTime(entry.timestamp);
+
+    const catSpan = document.createElement('span');
+    catSpan.className = 'log-cat ' + (entry.category === 'ffmpeg' ? 'log-cat-ffmpeg' : 'log-cat-server');
+    catSpan.textContent = entry.category === 'ffmpeg' ? 'FFMPEG' : 'SERVER';
+
+    const msgSpan = document.createElement('span');
+    msgSpan.className = 'log-msg';
+    msgSpan.textContent = entry.message || '';
+
+    row.appendChild(timeSpan);
+    row.appendChild(catSpan);
+    row.appendChild(msgSpan);
+    return row;
+}
+
+function renderEmptyLogs(message) {
+    if (!logsViewerEl) return;
+    logsViewerEl.innerHTML = '';
+    const empty = document.createElement('div');
+    empty.className = 'logs-empty';
+    empty.textContent = message;
+    logsViewerEl.appendChild(empty);
+}
+
+async function loadLogs({ reset = false } = {}) {
+    if (!logsViewerEl) return;
+    if (!reset && isLogsFetching) return;
+
+    const reqSeq = ++logsRequestSeq;
+    isLogsFetching = true;
+
+    try {
+        const afterId = reset ? 0 : logsLastId;
+        const url = '/api/settings/logs?category=' + encodeURIComponent(currentLogCategory) + '&afterId=' + afterId + '&limit=500';
+        const res = await fetch(url);
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const data = await res.json();
+
+        if (reqSeq !== logsRequestSeq) return;
+
+        updateLogCounts(data.counts);
+
+        if (!reset && logsClearVersion !== -1 && data.clearVersion !== logsClearVersion) {
+            isLogsFetching = false;
+            return loadLogs({ reset: true });
+        }
+
+        const wasNearBottom = (logsViewerEl.scrollHeight - logsViewerEl.scrollTop - logsViewerEl.clientHeight) < 48;
+        const incoming = Array.isArray(data.logs) ? data.logs : [];
+
+        if (reset) {
+            renderedLogs = incoming.slice(-MAX_RENDERED_LOGS);
+            if (renderedLogs.length === 0) {
+                renderEmptyLogs('표시할 로그가 없습니다.');
+            } else {
+                logsViewerEl.innerHTML = '';
+                const frag = document.createDocumentFragment();
+                for (const entry of renderedLogs) {
+                    frag.appendChild(createLogEntryElement(entry));
+                }
+                logsViewerEl.appendChild(frag);
+                logsViewerEl.scrollTop = logsViewerEl.scrollHeight;
+            }
+        } else if (incoming.length > 0) {
+            const existingEmpty = logsViewerEl.querySelector('.logs-empty');
+            if (existingEmpty) existingEmpty.remove();
+
+            const frag = document.createDocumentFragment();
+            for (const entry of incoming) {
+                renderedLogs.push(entry);
+                frag.appendChild(createLogEntryElement(entry));
+            }
+            logsViewerEl.appendChild(frag);
+
+            while (renderedLogs.length > MAX_RENDERED_LOGS) {
+                renderedLogs.shift();
+                if (logsViewerEl.firstElementChild) {
+                    logsViewerEl.firstElementChild.remove();
+                }
+            }
+
+            if (wasNearBottom) {
+                logsViewerEl.scrollTop = logsViewerEl.scrollHeight;
+            }
+        }
+
+        logsLastId = typeof data.lastId === 'number' ? data.lastId : logsLastId;
+        logsClearVersion = typeof data.clearVersion === 'number' ? data.clearVersion : logsClearVersion;
+    } catch (err) {
+        if (reqSeq === logsRequestSeq && reset) {
+            renderEmptyLogs('로그를 불러오지 못했습니다.');
+        }
+    } finally {
+        if (reqSeq === logsRequestSeq) {
+            isLogsFetching = false;
+        }
+    }
+}
+
+function stopLogsPolling() {
+    if (logsPollingTimer) {
+        clearTimeout(logsPollingTimer);
+        logsPollingTimer = null;
+    }
+}
+
+function startLogsPolling() {
+    stopLogsPolling();
+    if (!isLogsTabVisible()) return;
+    if (logsAutoRefreshCheckbox && !logsAutoRefreshCheckbox.checked) return;
+
+    const tick = async () => {
+        if (!isLogsTabVisible() || (logsAutoRefreshCheckbox && !logsAutoRefreshCheckbox.checked)) {
+            stopLogsPolling();
+            return;
+        }
+        await loadLogs({ reset: false });
+        if (isLogsTabVisible() && (!logsAutoRefreshCheckbox || logsAutoRefreshCheckbox.checked)) {
+            logsPollingTimer = setTimeout(tick, 2000);
+        }
+    };
+
+    logsPollingTimer = setTimeout(tick, 2000);
+}
+
+logsFilterBtns.forEach(btn => {
+    btn.addEventListener('click', () => {
+        const nextCategory = btn.dataset.category || 'all';
+        if (nextCategory === currentLogCategory) return;
+
+        currentLogCategory = nextCategory;
+        logsFilterBtns.forEach(b => b.classList.toggle('active', b === btn));
+        loadLogs({ reset: true });
+    });
+});
+
+if (logsAutoRefreshCheckbox) {
+    logsAutoRefreshCheckbox.addEventListener('change', () => {
+        if (logsAutoRefreshCheckbox.checked) {
+            loadLogs({ reset: false });
+            startLogsPolling();
+        } else {
+            stopLogsPolling();
+        }
+    });
+}
+
+if (btnLogsRefresh) {
+    btnLogsRefresh.addEventListener('click', () => {
+        loadLogs({ reset: true });
+    });
+}
+
+if (btnLogsCopy) {
+    btnLogsCopy.addEventListener('click', async () => {
+        if (renderedLogs.length === 0) {
+            return showToast('복사할 로그가 없습니다.', 'info');
+        }
+        const text = renderedLogs
+            .map(e => '[' + formatLogTime(e.timestamp) + '] [' + (e.category === 'ffmpeg' ? 'FFMPEG' : 'SERVER') + '] [' + (e.level || 'info').toUpperCase() + '] ' + e.message)
+            .join('\n');
+        try {
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                await navigator.clipboard.writeText(text);
+            } else {
+                const ta = document.createElement('textarea');
+                ta.value = text;
+                ta.style.position = 'fixed';
+                ta.style.opacity = '0';
+                document.body.appendChild(ta);
+                ta.select();
+                document.execCommand('copy');
+                ta.remove();
+            }
+            showToast('로그가 클립보드에 복사되었습니다.', 'success');
+        } catch (err) {
+            showToast('클립보드 복사에 실패했습니다.', 'error');
+        }
+    });
+}
+
+if (btnLogsClear) {
+    btnLogsClear.addEventListener('click', async () => {
+        try {
+            const res = await fetch('/api/settings/logs?category=' + encodeURIComponent(currentLogCategory), {
+                method: 'DELETE'
+            });
+            if (!res.ok) throw new Error('HTTP ' + res.status);
+            const data = await res.json();
+            updateLogCounts(data.counts);
+            logsLastId = data.lastId || 0;
+            logsClearVersion = data.clearVersion ?? logsClearVersion;
+            renderedLogs = [];
+            renderEmptyLogs('표시할 로그가 없습니다.');
+
+            const label = currentLogCategory === 'server'
+                ? '서버 로그'
+                : currentLogCategory === 'ffmpeg'
+                    ? 'FFmpeg 로그'
+                    : '전체 로그';
+            showToast(label + '를 비웠습니다.', 'info');
+        } catch (err) {
+            showToast('로그 비우기에 실패했습니다.', 'error');
+        }
     });
 }
