@@ -130,10 +130,23 @@ router.post('/login', loginLimiter, async (req, res) => {
         req.session.pendingUserId = user.id;
 
         // 패스키 등록 여부 확인
-        const passkeys = db.prepare('SELECT * FROM passkeys WHERE user_id = ?').all(user.id);
+        const passkeys = db.prepare('SELECT * FROM passkeys WHERE user_id = ?').all(user.id) as any[];
         const hasPasskey = passkeys.length > 0;
 
-        res.json({ success: true, require2FA: true, hasPasskey });
+        let authOptions = undefined;
+        if (hasPasskey) {
+            authOptions = await generateAuthenticationOptions({
+                rpID: req.hostname,
+                allowCredentials: passkeys.map(pk => ({
+                    id: pk.credential_id,
+                    type: 'public-key',
+                })),
+                userVerification: 'preferred',
+            });
+            req.session.currentChallenge = authOptions.challenge;
+        }
+
+        res.json({ success: true, require2FA: true, hasPasskey, authOptions });
     } catch (err: any) {
         console.error(err);
         res.status(500).json({ error: '로그인 중 오류가 발생했습니다.' });

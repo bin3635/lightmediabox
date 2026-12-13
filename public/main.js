@@ -1333,8 +1333,12 @@ async function loadAccountInfo() {
 }
 
 const btnAddPasskey = document.getElementById('btn-add-passkey');
+let isAddingPasskey = false;
 if (btnAddPasskey) {
     btnAddPasskey.onclick = async () => {
+        if (isAddingPasskey) return;
+        isAddingPasskey = true;
+        btnAddPasskey.disabled = true;
         try {
             const optRes = await fetch('/api/auth/passkey/add-options');
             const optData = await optRes.json();
@@ -1343,9 +1347,9 @@ if (btnAddPasskey) {
 
             let attResp;
             try {
-                attResp = await SimpleWebAuthnBrowser.startRegistration(optData);
+                attResp = await SimpleWebAuthnBrowser.startRegistration({ optionsJSON: optData });
             } catch (error) {
-                if (error.name === 'NotAllowedError') {
+                if (error.name === 'NotAllowedError' || error.name === 'AbortError') {
                     return showToast('패스키 생성이 취소되었습니다.', 'info');
                 }
                 throw error;
@@ -1366,6 +1370,9 @@ if (btnAddPasskey) {
         } catch (err) {
             console.error(err);
             showToast('패스키 생성 중 오류가 발생했습니다.', 'error');
+        } finally {
+            isAddingPasskey = false;
+            btnAddPasskey.disabled = false;
         }
     };
 }
@@ -1935,8 +1942,18 @@ formRegister.onsubmit = async (e) => {
     }
 };
 
+let isLoginInFlight = false;
 formLogin.onsubmit = async (e) => {
     e.preventDefault();
+    if (isLoginInFlight) return;
+    isLoginInFlight = true;
+
+    const loginSubmitBtn = document.getElementById('btn-login-submit') || formLogin.querySelector('button[type="submit"]');
+    const prevBtnText = loginSubmitBtn ? loginSubmitBtn.textContent : null;
+    if (loginSubmitBtn) {
+        loginSubmitBtn.disabled = true;
+        loginSubmitBtn.textContent = '인증 중...';
+    }
     document.activeElement?.blur();
 
     const username = document.getElementById('login-username').value;
@@ -1951,8 +1968,6 @@ formLogin.onsubmit = async (e) => {
         const data = await res.json();
 
         if (data.success && data.require2FA) {
-            formLogin.submit(); // 로그인 성공 시에만 브라우저 암호 저장 유도
-
             const { SimpleWebAuthnBrowser } = window;
             if (!data.hasPasskey) {
                 // 최초 로그인: 패스키 등록
@@ -1962,9 +1977,9 @@ formLogin.onsubmit = async (e) => {
 
                 let attResp;
                 try {
-                    attResp = await SimpleWebAuthnBrowser.startRegistration(optData);
+                    attResp = await SimpleWebAuthnBrowser.startRegistration({ optionsJSON: optData });
                 } catch (error) {
-                    if (error.name === 'NotAllowedError') {
+                    if (error.name === 'NotAllowedError' || error.name === 'AbortError') {
                         return showToast('패스키 등록이 취소되었습니다.', 'info');
                     }
                     throw error;
@@ -1977,21 +1992,26 @@ formLogin.onsubmit = async (e) => {
                 });
                 const verData = await verRes.json();
                 if (verData.verified) {
+                    // 패스키 모달이 완전히 닫힌 뒤 브라우저 암호 저장 유도 (iOS 모달 중첩 방지)
+                    formLogin.submit();
                     showToast('패스키 등록 및 로그인이 완료되었습니다!', 'success');
-                    checkAuthStatus();
+                    await checkAuthStatus();
                 } else {
                     showToast('패스키 등록 실패: ' + (verData.error || '알 수 없는 오류'), 'error');
                 }
             } else {
-                // 패스키 인증
-                const optRes = await fetch('/api/auth/passkey/auth-options');
-                const optData = await optRes.json();
+                // 패스키 인증 (1단계 응답에 포함된 옵션을 우선 사용하여 불필요한 추가 대기 제거)
+                let optData = data.authOptions;
+                if (!optData) {
+                    const optRes = await fetch('/api/auth/passkey/auth-options');
+                    optData = await optRes.json();
+                }
 
                 let asseResp;
                 try {
-                    asseResp = await SimpleWebAuthnBrowser.startAuthentication(optData);
+                    asseResp = await SimpleWebAuthnBrowser.startAuthentication({ optionsJSON: optData });
                 } catch (error) {
-                    if (error.name === 'NotAllowedError') {
+                    if (error.name === 'NotAllowedError' || error.name === 'AbortError') {
                         return showToast('패스키 인증이 취소되었습니다.', 'info');
                     }
                     throw error;
@@ -2004,7 +2024,9 @@ formLogin.onsubmit = async (e) => {
                 });
                 const verData = await verRes.json();
                 if (verData.verified) {
-                    checkAuthStatus();
+                    // 패스키 모달이 완전히 닫힌 뒤 브라우저 암호 저장 유도 (iOS 모달 중첩 방지)
+                    formLogin.submit();
+                    await checkAuthStatus();
                 } else {
                     showToast('패스키 인증 실패: ' + (verData.error || '알 수 없는 오류'), 'error');
                 }
@@ -2015,6 +2037,12 @@ formLogin.onsubmit = async (e) => {
     } catch (err) {
         showToast('로그인 요청 중 오류가 발생했습니다.', 'error');
         console.error(err);
+    } finally {
+        isLoginInFlight = false;
+        if (loginSubmitBtn) {
+            loginSubmitBtn.disabled = false;
+            loginSubmitBtn.textContent = prevBtnText || '로그인';
+        }
     }
 };
 

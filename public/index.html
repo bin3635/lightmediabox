@@ -11,7 +11,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
     <script src="https://cdn.jsdelivr.net/npm/hls.js@1"></script>
-    <script src="https://unpkg.com/@simplewebauthn/browser/dist/bundle/index.umd.min.js"></script>
+    <script src="https://unpkg.com/@simplewebauthn/browser@13.3.0/dist/bundle/index.umd.min.js"></script>
     <script>
         window.__onGCastApiAvailable = function (isAvailable) {
             window.isCastAvailable = isAvailable;
@@ -366,8 +366,8 @@
                 <h2 style="font-size: 18px; margin-bottom: 8px;">환영합니다!</h2>
                 <p style="font-size: 14px; color: #a1a1aa; margin-bottom: 24px;">관리자 계정을 생성하여 시작하세요.</p>
                 <form id="form-register">
-                    <input type="text" id="reg-username" placeholder="아이디" required class="auth-input">
-                    <input type="password" id="reg-password" placeholder="비밀번호" required class="auth-input">
+                    <input type="text" id="reg-username" name="username" autocomplete="username" placeholder="아이디" required class="auth-input">
+                    <input type="password" id="reg-password" name="password" autocomplete="new-password" placeholder="비밀번호" required class="auth-input">
                     <button type="submit" class="btn-primary" style="width: 100%; margin-top: 16px;">가입하기</button>
                 </form>
             </div>
@@ -376,9 +376,9 @@
                 <h2 style="font-size: 18px; margin-bottom: 24px;">로그인</h2>
                 <iframe name="dummyframe" id="dummyframe" style="display: none;"></iframe>
                 <form id="form-login" target="dummyframe" action="about:blank">
-                    <input type="text" id="login-username" placeholder="아이디" required class="auth-input">
-                    <input type="password" id="login-password" placeholder="비밀번호" required class="auth-input">
-                    <button type="submit" class="btn-primary" style="width: 100%; margin-top: 16px;">로그인</button>
+                    <input type="text" id="login-username" name="username" autocomplete="username" placeholder="아이디" required class="auth-input">
+                    <input type="password" id="login-password" name="password" autocomplete="current-password" placeholder="비밀번호" required class="auth-input">
+                    <button type="submit" id="btn-login-submit" class="btn-primary" style="width: 100%; margin-top: 16px;">로그인</button>
                 </form>
             </div>
         </div>
