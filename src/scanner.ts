@@ -80,6 +80,68 @@ class TaskQueue {
 }
 
 const scannerQueue = new TaskQueue(4);
+const inFlightThumbPromises = new Map<string, Promise<void>>();
+const lastThumbnailErrors = new Map<number, string>();
+
+export interface MissingThumbnailVideo {
+    id: number;
+    file_name: string;
+    file_path: string;
+    relative_path: string;
+    file_size: number;
+    duration: number;
+    resolution: string;
+    video_codec: string;
+    file_exists: boolean;
+    in_progress: boolean;
+    last_error: string | null;
+}
+
+export interface ThumbnailRegenState {
+    isRunning: boolean;
+    total: number;
+    completed: number;
+    succeeded: number;
+    failed: number;
+    currentFileName: string;
+    startedAt: number | null;
+    finishedAt: number | null;
+    failedItems: { id: number; file_name: string; error: string }[];
+}
+
+let batchRunToken = 0;
+let batchRegenState: ThumbnailRegenState = {
+    isRunning: false,
+    total: 0,
+    completed: 0,
+    succeeded: 0,
+    failed: 0,
+    currentFileName: '',
+    startedAt: null,
+    finishedAt: null,
+    failedItems: [],
+};
+
+export const getThumbnailRegenState = (): ThumbnailRegenState => ({
+    ...batchRegenState,
+    failedItems: [...batchRegenState.failedItems],
+});
+
+export const resetThumbnailRegenState = () => {
+    batchRunToken++;
+    lastThumbnailErrors.clear();
+    batchRegenState = {
+        isRunning: false,
+        total: 0,
+        completed: 0,
+        succeeded: 0,
+        failed: 0,
+        currentFileName: '',
+        startedAt: null,
+        finishedAt: null,
+        failedItems: [],
+    };
+};
 
 /**
  * ID 기반 썸네일 해시 경로 생성기
@@ -94,6 +156,19 @@ export const getThumbnailPath = (id: number | string) => {
         folderPath: path.join(THUMBNAIL_DIR, folderName),
         absolutePath: path.join(THUMBNAIL_DIR, folderName, fileName),
     };
+};
+
+/**
+ * 유효한(0바이트 초과) 썸네일 파일이 존재하는지 확인
+ */
+export const hasValidThumbnail = (id: number | string): boolean => {
+    const thumbInfo = getThumbnailPath(id);
+    try {
+        if (!fs.existsSync(thumbInfo.absolutePath)) return false;
+        return fs.statSync(thumbInfo.absolutePath).size > 0;
+    } catch {
+        return false;
+    }
 };
 
 /**
@@ -156,75 +231,359 @@ const extractMetadata = async (filePath: string): Promise<any> => {
 /**
  * FFmpeg를 사용하여 영상의 10% 지점에서 썸네일 생성
  */
-const generateThumbnail = async (filePath: string, id: number | bigint, videoCodec?: string, duration?: number): Promise<void> => {
-    const thumbInfo = getThumbnailPath(id.toString());
-
-    if (!fs.existsSync(thumbInfo.folderPath)) {
-        fs.mkdirSync(thumbInfo.folderPath, { recursive: true });
+export const generateThumbnail = async (
+    filePath: string,
+    id: number | bigint,
+    videoCodec?: string,
+    duration?: number,
+    force = false
+): Promise<void> => {
+    const idKey = id.toString();
+    const numericId = Number(id);
+    const existingPromise = inFlightThumbPromises.get(idKey);
+    if (existingPromise) {
+        return existingPromise;
     }
 
-    if (fs.existsSync(thumbInfo.absolutePath)) {
-        const stats = fs.statSync(thumbInfo.absolutePath);
-        if (stats.size > 0) return;
-        // 서버 강제 종료 등으로 인해 생성되다 만 0바이트 파일 삭제 후 재시도
-        fs.unlinkSync(thumbInfo.absolutePath);
-    }
+    const run = async (): Promise<void> => {
+        const thumbInfo = getThumbnailPath(idKey);
 
-    const ext = path.extname(filePath).toLowerCase();
-    const isImage = IMAGE_EXTENSIONS.includes(ext);
-    const tmpPath = thumbInfo.absolutePath.replace(/\.jpg$/, '_tmp.jpg');
+        if (!fs.existsSync(thumbInfo.folderPath)) {
+            fs.mkdirSync(thumbInfo.folderPath, { recursive: true });
+        }
 
-    const runThumbFfmpeg = async (args: string[]) => {
-        await execFileAsync(getFfmpegPath(), args, { timeout: 30000, windowsHide: true });
+        if (fs.existsSync(thumbInfo.absolutePath)) {
+            const stats = fs.statSync(thumbInfo.absolutePath);
+            if (!force && stats.size > 0) {
+                lastThumbnailErrors.delete(numericId);
+                return;
+            }
+            // 강제 재생성이거나 서버 강제 종료 등으로 생성되다 만 0바이트 파일 삭제 후 재시도
+            try { fs.unlinkSync(thumbInfo.absolutePath); } catch (e) {}
+        }
+
+        const ext = path.extname(filePath).toLowerCase();
+        const isImage = IMAGE_EXTENSIONS.includes(ext);
+        const tmpPath = thumbInfo.absolutePath.replace(/\.jpg$/, '_tmp.jpg');
+
+        const runThumbFfmpeg = async (args: string[]) => {
+            await execFileAsync(getFfmpegPath(), args, { timeout: 30000, windowsHide: true });
+        };
+
+        try {
+            if (isImage) {
+                await runThumbFfmpeg([
+                    '-hide_banner', '-loglevel', 'error', '-y',
+                    '-i', filePath,
+                    '-vf', 'scale=480:-1',
+                    '-frames:v', '1',
+                    tmpPath,
+                ]);
+            } else {
+                const seekSec = duration && duration > 0 ? Math.max(0, duration * 0.1) : 0;
+                const isAv1 = videoCodec === 'av1' || videoCodec === 'av01';
+                const buildVideoArgs = (seek: number, useLibdav1d: boolean) => {
+                    const args = ['-hide_banner', '-loglevel', 'error', '-y'];
+                    if (seek > 0) args.push('-ss', seek.toFixed(3));
+                    if (isAv1 && useLibdav1d) args.push('-c:v', 'libdav1d');
+                    args.push(
+                        '-i', filePath,
+                        '-vf', 'scale=480:-2',
+                        '-pix_fmt', 'yuvj420p',
+                        '-frames:v', '1',
+                        '-q:v', '3',
+                        tmpPath
+                    );
+                    return args;
+                };
+
+                const hasValidTmp = () => fs.existsSync(tmpPath) && fs.statSync(tmpPath).size > 0;
+
+                let firstErr: any = null;
+                try {
+                    await runThumbFfmpeg(buildVideoArgs(seekSec, isAv1));
+                } catch (err) {
+                    firstErr = err;
+                }
+
+                // 10% 지점 탐색에서 실패하거나 프레임이 추출되지 않으면 0초 지점으로 재시도
+                if (!hasValidTmp() && seekSec > 0) {
+                    firstErr = null;
+                    try {
+                        await runThumbFfmpeg(buildVideoArgs(0, isAv1));
+                    } catch (err) {
+                        firstErr = err;
+                    }
+                }
+
+                // AV1 libdav1d 강제 디코더가 실패한 경우 기본 디코더로 1회 폴백 재시도
+                if (!hasValidTmp() && isAv1) {
+                    firstErr = null;
+                    await runThumbFfmpeg(buildVideoArgs(0, false));
+                } else if (!hasValidTmp() && firstErr) {
+                    throw firstErr;
+                }
+            }
+
+            if (fs.existsSync(tmpPath) && fs.statSync(tmpPath).size > 0) {
+                fs.renameSync(tmpPath, thumbInfo.absolutePath);
+                lastThumbnailErrors.delete(numericId);
+                logFfmpeg('info', `🖼️ 썸네일 생성 완료 (${isImage ? '이미지' : '비디오'}): ${thumbInfo.url}`);
+            } else {
+                throw new Error('썸네일 파일이 생성되지 않았습니다.');
+            }
+        } catch (err: any) {
+            const errMsg = (err?.stderr || err?.message || String(err)).trim().split(/\r?\n/)[0] || '알 수 없는 오류';
+            lastThumbnailErrors.set(numericId, errMsg);
+            logFfmpeg('error', `❌ 썸네일 생성 실패 (${isImage ? '이미지' : '비디오'}, ${filePath}): ${errMsg}`);
+            if (fs.existsSync(tmpPath)) {
+                try { fs.unlinkSync(tmpPath); } catch (e) {}
+            }
+            const wrapped = new Error(errMsg);
+            throw wrapped;
+        }
     };
 
-    try {
-        if (isImage) {
-            await runThumbFfmpeg([
-                '-hide_banner', '-loglevel', 'error', '-y',
-                '-i', filePath,
-                '-vf', 'scale=480:-1',
-                '-frames:v', '1',
-                tmpPath,
-            ]);
-        } else {
-            const seekSec = duration && duration > 0 ? Math.max(0, duration * 0.1) : 0;
-            const buildVideoArgs = (seek: number) => {
-                const args = ['-hide_banner', '-loglevel', 'error', '-y'];
-                if (seek > 0) args.push('-ss', seek.toFixed(3));
-                if (videoCodec === 'av1' || videoCodec === 'av01') args.push('-c:v', 'libdav1d');
-                args.push(
-                    '-i', filePath,
-                    '-vf', 'scale=480:-2',
-                    '-pix_fmt', 'yuvj420p',
-                    '-frames:v', '1',
-                    '-q:v', '3',
-                    tmpPath
-                );
-                return args;
-            };
+    const promise = run().finally(() => {
+        inFlightThumbPromises.delete(idKey);
+    });
+    inFlightThumbPromises.set(idKey, promise);
+    return promise;
+};
 
-            await runThumbFfmpeg(buildVideoArgs(seekSec));
-            // 짧은 영상 등에서 10% 지점 탐색 시 프레임이 추출되지 않으면 0초 지점으로 1회 재시도
-            if (seekSec > 0 && (!fs.existsSync(tmpPath) || fs.statSync(tmpPath).size === 0)) {
-                await runThumbFfmpeg(buildVideoArgs(0));
+/**
+ * 썸네일이 생성되지 않은(또는 0바이트인) 영상 목록 조회
+ */
+export const getMissingThumbnailVideos = (): {
+    totalVideos: number;
+    missingCount: number;
+    videos: MissingThumbnailVideo[];
+} => {
+    const { mediaDir } = getConfig();
+    const resolvedMediaDir = path.resolve(mediaDir);
+    const rows = db.prepare(`
+        SELECT id, file_name, file_path, file_size, duration, resolution, video_codec
+        FROM videos
+        WHERE COALESCE(type, 'video') = 'video'
+        ORDER BY file_name ASC
+    `).all() as any[];
+
+    const missing: MissingThumbnailVideo[] = [];
+    for (const row of rows) {
+        if (hasValidThumbnail(row.id)) continue;
+
+        let relativeDir = '';
+        try {
+            const rel = path.relative(resolvedMediaDir, path.dirname(row.file_path));
+            if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+                relativeDir = rel.split(path.sep).join('/');
             }
-        }
+        } catch {}
 
-        if (fs.existsSync(tmpPath) && fs.statSync(tmpPath).size > 0) {
-            fs.renameSync(tmpPath, thumbInfo.absolutePath);
-            logFfmpeg('info', `🖼️ 썸네일 생성 완료 (${isImage ? '이미지' : '비디오'}): ${thumbInfo.url}`);
-        } else {
-            throw new Error('썸네일 파일이 생성되지 않았습니다.');
-        }
-    } catch (err: any) {
-        const errMsg = (err?.stderr || err?.message || String(err)).trim().split(/\r?\n/)[0];
-        logFfmpeg('error', `❌ 썸네일 생성 실패 (${isImage ? '이미지' : '비디오'}, ${filePath}): ${errMsg}`);
-        if (fs.existsSync(tmpPath)) {
-            try { fs.unlinkSync(tmpPath); } catch (e) {}
-        }
+        missing.push({
+            id: row.id,
+            file_name: row.file_name,
+            file_path: row.file_path,
+            relative_path: relativeDir,
+            file_size: row.file_size || 0,
+            duration: row.duration || 0,
+            resolution: row.resolution || 'unknown',
+            video_codec: row.video_codec || 'unknown',
+            file_exists: Boolean(row.file_path && fs.existsSync(row.file_path)),
+            in_progress: inFlightThumbPromises.has(String(row.id)),
+            last_error: lastThumbnailErrors.get(row.id) || null,
+        });
+    }
+
+    return {
+        totalVideos: rows.length,
+        missingCount: missing.length,
+        videos: missing,
+    };
+};
+
+/**
+ * 단일 영상의 썸네일을 강제 재생성 (메타데이터가 누락된 경우 함께 복구 시도)
+ */
+export const regenerateVideoThumbnail = async (id: number): Promise<{ id: number; thumbnail_url: string }> => {
+    const video = db.prepare(`
+        SELECT id, file_name, file_path, file_size, duration, resolution, video_codec, audio_codec, container_format, type
+        FROM videos
+        WHERE id = ?
+    `).get(id) as any;
+
+    if (!video) {
+        const err: any = new Error('영상을 찾을 수 없습니다.');
+        err.statusCode = 404;
         throw err;
     }
+
+    if (!video.file_path || !fs.existsSync(video.file_path)) {
+        const err: any = new Error('원본 영상 파일을 찾을 수 없습니다.');
+        err.statusCode = 404;
+        lastThumbnailErrors.set(id, err.message);
+        throw err;
+    }
+
+    if (inFlightThumbPromises.has(String(id))) {
+        const err: any = new Error('이미 해당 영상의 썸네일을 생성 중입니다.');
+        err.statusCode = 409;
+        throw err;
+    }
+
+    let videoCodec = video.video_codec;
+    let duration = video.duration;
+
+    // 기존 스캔 당시 메타데이터 추출에 실패했던 영상이라면 재생성 시 함께 복구 시도
+    const needsMetadataRefresh =
+        (video.type || 'video') === 'video' &&
+        (!duration || duration <= 0 || !videoCodec || videoCodec === 'unknown' || !video.resolution || video.resolution === 'unknown');
+
+    if (needsMetadataRefresh) {
+        const meta = await extractMetadata(video.file_path);
+        const hasImproved =
+            (meta.duration > 0 && (!duration || duration <= 0)) ||
+            (meta.videoCodec && meta.videoCodec !== 'unknown' && (!videoCodec || videoCodec === 'unknown')) ||
+            (meta.resolution && meta.resolution !== 'unknown' && (!video.resolution || video.resolution === 'unknown'));
+
+        if (hasImproved) {
+            videoCodec = meta.videoCodec || videoCodec;
+            duration = meta.duration || duration;
+            try {
+                db.prepare(`
+                    UPDATE videos
+                    SET file_size = ?, duration = ?, resolution = ?, video_codec = ?, audio_codec = ?, container_format = ?
+                    WHERE id = ?
+                `).run(
+                    meta.size || video.file_size || 0,
+                    duration || 0,
+                    meta.resolution || video.resolution || 'unknown',
+                    videoCodec || 'unknown',
+                    meta.audioCodec || video.audio_codec || 'unknown',
+                    meta.container || video.container_format || '',
+                    id
+                );
+            } catch (e) {}
+        }
+    }
+
+    await generateThumbnail(video.file_path, id, videoCodec, duration, true);
+    return {
+        id,
+        thumbnail_url: getThumbnailPath(id).url,
+    };
+};
+
+/**
+ * 썸네일이 누락된 모든 영상의 썸네일을 백그라운드에서 일괄 재생성
+ */
+export const startBatchThumbnailRegeneration = (): {
+    alreadyRunning: boolean;
+    started: boolean;
+    state: ThumbnailRegenState;
+} => {
+    if (batchRegenState.isRunning) {
+        return {
+            alreadyRunning: true,
+            started: false,
+            state: getThumbnailRegenState(),
+        };
+    }
+
+    const { videos } = getMissingThumbnailVideos();
+    const targets = videos.filter((v) => v.file_exists);
+
+    if (targets.length === 0) {
+        batchRegenState = {
+            isRunning: false,
+            total: 0,
+            completed: 0,
+            succeeded: 0,
+            failed: 0,
+            currentFileName: '',
+            startedAt: null,
+            finishedAt: Date.now(),
+            failedItems: [],
+        };
+        return {
+            alreadyRunning: false,
+            started: false,
+            state: getThumbnailRegenState(),
+        };
+    }
+
+    const myToken = ++batchRunToken;
+    batchRegenState = {
+        isRunning: true,
+        total: targets.length,
+        completed: 0,
+        succeeded: 0,
+        failed: 0,
+        currentFileName: targets[0].file_name,
+        startedAt: Date.now(),
+        finishedAt: null,
+        failedItems: [],
+    };
+
+    logFfmpeg('info', `🖼️ 누락된 썸네일 일괄 재생성 시작 (대상: ${targets.length}개)`);
+
+    const CONCURRENCY = 2;
+    let nextIdx = 0;
+
+    const worker = async () => {
+        while (nextIdx < targets.length) {
+            if (myToken !== batchRunToken) return;
+            const target = targets[nextIdx++];
+            batchRegenState.currentFileName = target.file_name;
+
+            try {
+                const inFlight = inFlightThumbPromises.get(String(target.id));
+                if (inFlight) {
+                    await inFlight;
+                } else {
+                    await regenerateVideoThumbnail(target.id);
+                }
+                if (myToken !== batchRunToken) return;
+                if (hasValidThumbnail(target.id)) {
+                    batchRegenState.succeeded++;
+                } else {
+                    throw new Error('썸네일 파일이 생성되지 않았습니다.');
+                }
+            } catch (err: any) {
+                if (myToken !== batchRunToken) return;
+                const errMsg = err?.message || '썸네일 생성 실패';
+                batchRegenState.failed++;
+                batchRegenState.failedItems.push({
+                    id: target.id,
+                    file_name: target.file_name,
+                    error: errMsg,
+                });
+            } finally {
+                if (myToken === batchRunToken) {
+                    batchRegenState.completed++;
+                }
+            }
+        }
+    };
+
+    const workerCount = Math.min(CONCURRENCY, targets.length);
+    Promise.all(Array.from({ length: workerCount }, () => worker()))
+        .finally(() => {
+            if (myToken !== batchRunToken) return;
+            batchRegenState.isRunning = false;
+            batchRegenState.currentFileName = '';
+            batchRegenState.finishedAt = Date.now();
+            logFfmpeg(
+                'info',
+                `🖼️ 누락된 썸네일 일괄 재생성 완료 (성공: ${batchRegenState.succeeded}, 실패: ${batchRegenState.failed})`
+            );
+        });
+
+    return {
+        alreadyRunning: false,
+        started: true,
+        state: getThumbnailRegenState(),
+    };
 };
 
 /**
@@ -433,6 +792,7 @@ export const startScanner = () => {
 };
 
 export const stopScanner = async () => {
+    resetThumbnailRegenState();
     if (watcher) {
         await watcher.close();
         watcher = null;

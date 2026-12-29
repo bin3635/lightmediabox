@@ -154,6 +154,7 @@ const RENDER_CHUNK_SIZE = 50;
 let intersectionObserver = null;
 let imageObserver = null;
 let cachedSortedVideos = [];
+let thumbnailCacheVersion = 1;
 
 if (window.IntersectionObserver) {
     intersectionObserver = new IntersectionObserver((entries) => {
@@ -401,7 +402,7 @@ function renderLibrary() {
             let thumbHtml = '<div class="thumb-bg">📁</div>';
 
             if (folder.thumbnail_url) {
-                const thumbUrl = folder.thumbnail_url + '?v=1';
+                const thumbUrl = `${folder.thumbnail_url}?v=${thumbnailCacheVersion}`;
                 thumbHtml = `
                             <div class="fallback-icon">📁</div>
                             <div class="folder-badge">
@@ -480,7 +481,7 @@ function renderVideoChunk() {
 
         let thumbHtml = `<div class="fallback-icon">${video.type === 'image' ? '🖼️' : '🎬'}</div>`;
         if (video.thumbnail_url) {
-            thumbHtml += `<img class="thumb-bg lazy-image" data-src="${video.thumbnail_url}?v=1" alt="thumbnail" onerror="this.parentElement.classList.add('no-thumb');">`;
+            thumbHtml += `<img class="thumb-bg lazy-image" data-src="${video.thumbnail_url}?v=${thumbnailCacheVersion}" alt="thumbnail" onerror="this.parentElement.classList.add('no-thumb');">`;
         } else {
             card.classList.add('no-thumb');
         }
@@ -1205,10 +1206,17 @@ settingsTabs.forEach(tab => {
 
         if (settingsLayoutEl) {
             settingsLayoutEl.classList.toggle('logs-wide', targetId === 'settings-logs');
+            settingsLayoutEl.classList.toggle('thumbs-wide', targetId === 'settings-thumbnails');
         }
 
         if (targetId === 'settings-ffmpeg') {
             loadFfmpegSettings();
+        }
+
+        if (targetId === 'settings-thumbnails') {
+            loadMissingThumbnails();
+        } else {
+            stopThumbsPolling();
         }
 
         if (targetId === 'settings-logs') {
@@ -1719,12 +1727,17 @@ btnSettings.onclick = async () => {
 
         const activeTab = document.querySelector('.settings-tab.active');
         const isLogsActive = activeTab && activeTab.dataset.target === 'settings-logs';
+        const isThumbsActive = activeTab && activeTab.dataset.target === 'settings-thumbnails';
         if (settingsLayoutEl) {
             settingsLayoutEl.classList.toggle('logs-wide', Boolean(isLogsActive));
+            settingsLayoutEl.classList.toggle('thumbs-wide', Boolean(isThumbsActive));
         }
         if (isLogsActive) {
             loadLogs({ reset: true });
             startLogsPolling();
+        }
+        if (isThumbsActive) {
+            loadMissingThumbnails();
         }
     } catch (err) {
         console.error('설정 로드 실패', err);
@@ -1733,6 +1746,7 @@ btnSettings.onclick = async () => {
 
 btnSettingsClose.onclick = () => {
     stopLogsPolling();
+    stopThumbsPolling();
     settingsModal.classList.remove('visible');
 };
 
@@ -1753,6 +1767,7 @@ btnSettingsSaves.forEach(btn => {
         try {
             showLoading('설정을 적용하고 있습니다...');
             stopLogsPolling();
+            stopThumbsPolling();
             settingsModal.classList.remove('visible');
 
             const resConfig = await fetch('/api/config', {
@@ -2459,6 +2474,408 @@ if (btnLogsClear) {
             showToast(label + '를 비웠습니다.', 'info');
         } catch (err) {
             showToast('로그 비우기에 실패했습니다.', 'error');
+        }
+    });
+}
+
+// ─── 썸네일 관리 탭 로직 ───
+const thumbsStatusBadge = document.getElementById('thumbs-status-badge');
+const thumbsSummaryEl = document.getElementById('thumbs-summary');
+const btnThumbsRefresh = document.getElementById('btn-thumbs-refresh');
+const btnThumbsRegenAll = document.getElementById('btn-thumbs-regen-all');
+const thumbsProgressContainer = document.getElementById('thumbs-progress-container');
+const thumbsProgressStatus = document.getElementById('thumbs-progress-status');
+const thumbsProgressCount = document.getElementById('thumbs-progress-count');
+const thumbsProgressBar = document.getElementById('thumbs-progress-bar');
+const thumbsMissingListEl = document.getElementById('thumbs-missing-list');
+
+let thumbsPollingTimer = null;
+let isThumbsPolling = false;
+let thumbsHideProgressTimer = null;
+let thumbsRequestSeq = 0;
+let wasThumbsBatchRunning = false;
+const singleThumbRegenInFlight = new Set();
+
+function formatFileSize(bytes) {
+    if (!bytes || bytes <= 0) return '';
+    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    let value = bytes;
+    let idx = 0;
+    while (value >= 1024 && idx < units.length - 1) {
+        value /= 1024;
+        idx++;
+    }
+    return `${value >= 100 || idx === 0 ? value.toFixed(0) : value.toFixed(1)} ${units[idx]}`;
+}
+
+function isThumbsTabVisible() {
+    const pane = document.getElementById('settings-thumbnails');
+    return Boolean(settingsModal?.classList.contains('visible') && pane?.classList.contains('active'));
+}
+
+async function refreshLibraryThumbnails() {
+    thumbnailCacheVersion = Date.now();
+    if (isPlayerMode || isImageViewerMode) return;
+
+    saveCurrentHistory();
+    try {
+        if (currentViewMode === 'folder') {
+            const res = await fetch(`/api/browse?path=${encodeURIComponent(currentBrowsePath)}`);
+            if (!res.ok) return;
+            lastLoadedData = await res.json();
+        } else {
+            const res = await fetch('/api/videos');
+            if (!res.ok) return;
+            const allVideos = await res.json();
+            lastLoadedData = { folders: [], videos: allVideos };
+        }
+        renderLibrary();
+    } catch (err) {
+        console.error('라이브러리 썸네일 갱신 오류:', err);
+    }
+}
+
+function hideThumbsProgress() {
+    if (thumbsHideProgressTimer) {
+        clearTimeout(thumbsHideProgressTimer);
+        thumbsHideProgressTimer = null;
+    }
+    if (thumbsProgressContainer) {
+        thumbsProgressContainer.style.display = 'none';
+    }
+}
+
+function updateThumbsProgressUI(state) {
+    if (!thumbsProgressContainer || !state) return;
+
+    const total = state.total || 0;
+    const completed = state.completed || 0;
+    const succeeded = state.succeeded || 0;
+    const failed = state.failed || 0;
+    const percent = total > 0 ? Math.min(100, Math.round((completed / total) * 100)) : 0;
+
+    if (state.isRunning) {
+        if (thumbsHideProgressTimer) {
+            clearTimeout(thumbsHideProgressTimer);
+            thumbsHideProgressTimer = null;
+        }
+        thumbsProgressContainer.style.display = 'block';
+        if (thumbsProgressStatus) {
+            thumbsProgressStatus.textContent = state.currentFileName
+                ? `재생성 중: ${state.currentFileName}`
+                : '썸네일 재생성 중...';
+        }
+        if (thumbsProgressCount) {
+            thumbsProgressCount.textContent = `${completed} / ${total} (${percent}%) · 성공 ${succeeded}${failed > 0 ? ` / 실패 ${failed}` : ''}`;
+        }
+        if (thumbsProgressBar) {
+            thumbsProgressBar.style.width = `${percent}%`;
+        }
+    } else if (wasThumbsBatchRunning && total > 0) {
+        thumbsProgressContainer.style.display = 'block';
+        if (thumbsProgressStatus) {
+            thumbsProgressStatus.textContent = failed > 0
+                ? `완료 (성공 ${succeeded}개, 실패 ${failed}개)`
+                : `전체 재생성 완료 (${succeeded}개 성공)`;
+        }
+        if (thumbsProgressCount) {
+            thumbsProgressCount.textContent = `${completed} / ${total} (100%)`;
+        }
+        if (thumbsProgressBar) {
+            thumbsProgressBar.style.width = '100%';
+        }
+        if (thumbsHideProgressTimer) clearTimeout(thumbsHideProgressTimer);
+        thumbsHideProgressTimer = setTimeout(() => {
+            hideThumbsProgress();
+        }, 4000);
+    }
+}
+
+function renderMissingThumbnailsList(videos, isBatchRunning) {
+    if (!thumbsMissingListEl) return;
+    thumbsMissingListEl.innerHTML = '';
+
+    if (!videos || videos.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'thumbs-empty is-ok';
+        empty.textContent = '✓ 썸네일이 누락된 영상이 없습니다.';
+        thumbsMissingListEl.appendChild(empty);
+        return;
+    }
+
+    const frag = document.createDocumentFragment();
+    for (const video of videos) {
+        const row = document.createElement('div');
+        row.className = 'thumb-missing-item';
+
+        const info = document.createElement('div');
+        info.className = 'thumb-item-info';
+
+        const nameEl = document.createElement('div');
+        nameEl.className = 'thumb-item-name';
+        nameEl.textContent = video.file_name || `영상 #${video.id}`;
+        nameEl.title = video.file_path || video.file_name || '';
+
+        const pathEl = document.createElement('div');
+        pathEl.className = 'thumb-item-path';
+        pathEl.textContent = video.relative_path ? `📁 ${video.relative_path}` : '📁 루트';
+        pathEl.title = video.file_path || '';
+
+        const metaEl = document.createElement('div');
+        metaEl.className = 'thumb-item-meta';
+
+        if (!video.file_exists) {
+            const missingChip = document.createElement('span');
+            missingChip.className = 'thumb-meta-chip is-missing';
+            missingChip.textContent = '원본 파일 없음';
+            metaEl.appendChild(missingChip);
+        }
+        if (video.duration > 0) {
+            const chip = document.createElement('span');
+            chip.className = 'thumb-meta-chip';
+            chip.textContent = formatTime(video.duration);
+            metaEl.appendChild(chip);
+        }
+        if (video.resolution && video.resolution !== 'unknown') {
+            const chip = document.createElement('span');
+            chip.className = 'thumb-meta-chip';
+            chip.textContent = video.resolution;
+            metaEl.appendChild(chip);
+        }
+        if (video.video_codec && video.video_codec !== 'unknown') {
+            const chip = document.createElement('span');
+            chip.className = 'thumb-meta-chip';
+            chip.textContent = video.video_codec;
+            metaEl.appendChild(chip);
+        }
+        const sizeLabel = formatFileSize(video.file_size);
+        if (sizeLabel) {
+            const chip = document.createElement('span');
+            chip.className = 'thumb-meta-chip';
+            chip.textContent = sizeLabel;
+            metaEl.appendChild(chip);
+        }
+
+        info.appendChild(nameEl);
+        info.appendChild(pathEl);
+        if (metaEl.childElementCount > 0) {
+            info.appendChild(metaEl);
+        }
+
+        if (video.last_error) {
+            const errEl = document.createElement('div');
+            errEl.className = 'thumb-item-error';
+            errEl.textContent = `오류: ${video.last_error}`;
+            info.appendChild(errEl);
+        }
+
+        const isItemRunning = Boolean(video.in_progress) || singleThumbRegenInFlight.has(video.id);
+        const btnRegen = document.createElement('button');
+        btnRegen.type = 'button';
+        btnRegen.className = 'btn-secondary btn-thumb-regen-one';
+        btnRegen.textContent = isItemRunning ? '생성 중...' : '재생성';
+        btnRegen.disabled = !video.file_exists || isItemRunning || Boolean(isBatchRunning);
+        btnRegen.onclick = () => regenerateSingleThumbnail(video, btnRegen);
+
+        row.appendChild(info);
+        row.appendChild(btnRegen);
+        frag.appendChild(row);
+    }
+
+    thumbsMissingListEl.appendChild(frag);
+}
+
+async function loadMissingThumbnails({ silent = false } = {}) {
+    if (!thumbsMissingListEl) return;
+    const reqSeq = ++thumbsRequestSeq;
+
+    if (!silent) {
+        if (thumbsStatusBadge) {
+            thumbsStatusBadge.className = 'ffmpeg-badge badge-checking';
+            thumbsStatusBadge.textContent = '확인 중...';
+        }
+        if (thumbsSummaryEl) {
+            thumbsSummaryEl.textContent = '누락된 썸네일 검사 중...';
+        }
+        if (btnThumbsRefresh) btnThumbsRefresh.disabled = true;
+    }
+
+    try {
+        const res = await fetch('/api/settings/thumbnails/missing');
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+
+        if (reqSeq !== thumbsRequestSeq) return;
+
+        const totalVideos = data.totalVideos || 0;
+        const missingCount = data.missingCount || 0;
+        const videos = Array.isArray(data.videos) ? data.videos : [];
+        const regenState = data.regenState || { isRunning: false };
+        const isBatchRunning = Boolean(regenState.isRunning);
+        const regeneratableCount = videos.filter(v => v.file_exists).length;
+
+        if (thumbsStatusBadge) {
+            if (isBatchRunning) {
+                thumbsStatusBadge.className = 'ffmpeg-badge badge-checking';
+                thumbsStatusBadge.textContent = '재생성 중...';
+            } else if (missingCount === 0) {
+                thumbsStatusBadge.className = 'ffmpeg-badge badge-up-to-date';
+                thumbsStatusBadge.textContent = '정상';
+            } else {
+                thumbsStatusBadge.className = 'ffmpeg-badge badge-update-available';
+                thumbsStatusBadge.textContent = `${missingCount}개 누락`;
+            }
+        }
+
+        if (thumbsSummaryEl) {
+            if (totalVideos === 0) {
+                thumbsSummaryEl.textContent = '등록된 영상이 없습니다.';
+            } else if (missingCount === 0) {
+                thumbsSummaryEl.textContent = `전체 영상 ${totalVideos}개의 썸네일이 모두 정상입니다.`;
+            } else {
+                thumbsSummaryEl.textContent = `전체 영상 ${totalVideos}개 중 ${missingCount}개 누락`;
+            }
+        }
+
+        if (btnThumbsRegenAll) {
+            btnThumbsRegenAll.disabled = isBatchRunning || regeneratableCount === 0;
+            btnThumbsRegenAll.textContent = isBatchRunning ? '재생성 중...' : '전체 재생성';
+        }
+
+        updateThumbsProgressUI(regenState);
+        renderMissingThumbnailsList(videos, isBatchRunning);
+
+        if (isBatchRunning) {
+            wasThumbsBatchRunning = true;
+            startThumbsPolling();
+        } else if (wasThumbsBatchRunning) {
+            wasThumbsBatchRunning = false;
+            stopThumbsPolling();
+            if (regenState.succeeded > 0) {
+                refreshLibraryThumbnails();
+                const msg = regenState.failed > 0
+                    ? `썸네일 재생성 완료 (성공 ${regenState.succeeded}개, 실패 ${regenState.failed}개)`
+                    : `${regenState.succeeded}개 영상의 썸네일이 재생성되었습니다.`;
+                showToast(msg, regenState.failed > 0 ? 'info' : 'success');
+            } else if (regenState.failed > 0) {
+                showToast(`썸네일 재생성에 실패했습니다 (${regenState.failed}개).`, 'error');
+            }
+        }
+    } catch (err) {
+        if (reqSeq !== thumbsRequestSeq) return;
+        console.error('썸네일 누락 목록 조회 실패:', err);
+        if (thumbsStatusBadge) {
+            thumbsStatusBadge.className = 'ffmpeg-badge badge-error';
+            thumbsStatusBadge.textContent = '조회 실패';
+        }
+        if (thumbsSummaryEl) {
+            thumbsSummaryEl.textContent = '목록을 불러오지 못했습니다.';
+        }
+        if (!silent) {
+            thumbsMissingListEl.innerHTML = '';
+            const empty = document.createElement('div');
+            empty.className = 'thumbs-empty';
+            empty.textContent = '썸네일 목록을 불러오지 못했습니다.';
+            thumbsMissingListEl.appendChild(empty);
+        }
+    } finally {
+        if (reqSeq === thumbsRequestSeq && btnThumbsRefresh) {
+            btnThumbsRefresh.disabled = false;
+        }
+    }
+}
+
+async function regenerateSingleThumbnail(video, btnEl) {
+    if (!video || singleThumbRegenInFlight.has(video.id)) return;
+    singleThumbRegenInFlight.add(video.id);
+
+    if (btnEl) {
+        btnEl.disabled = true;
+        btnEl.textContent = '생성 중...';
+    }
+
+    try {
+        const res = await fetch(`/api/settings/thumbnails/regenerate/${video.id}`, {
+            method: 'POST',
+        });
+        const data = await res.json();
+
+        if (res.ok && data.success) {
+            showToast(`"${video.file_name}" 썸네일이 재생성되었습니다.`, 'success');
+            refreshLibraryThumbnails();
+        } else {
+            showToast(data.error || '썸네일 재생성에 실패했습니다.', 'error');
+        }
+    } catch (err) {
+        console.error('개별 썸네일 재생성 오류:', err);
+        showToast('썸네일 재생성 요청 중 오류가 발생했습니다.', 'error');
+    } finally {
+        singleThumbRegenInFlight.delete(video.id);
+        loadMissingThumbnails({ silent: true });
+    }
+}
+
+function stopThumbsPolling() {
+    isThumbsPolling = false;
+    if (thumbsPollingTimer) {
+        clearTimeout(thumbsPollingTimer);
+        thumbsPollingTimer = null;
+    }
+}
+
+function startThumbsPolling() {
+    if (isThumbsPolling) return;
+    isThumbsPolling = true;
+
+    const poll = async () => {
+        if (!isThumbsPolling || !isThumbsTabVisible()) {
+            stopThumbsPolling();
+            return;
+        }
+        await loadMissingThumbnails({ silent: true });
+        if (isThumbsPolling && isThumbsTabVisible()) {
+            thumbsPollingTimer = setTimeout(poll, 800);
+        }
+    };
+
+    thumbsPollingTimer = setTimeout(poll, 800);
+}
+
+if (btnThumbsRefresh) {
+    btnThumbsRefresh.addEventListener('click', () => {
+        loadMissingThumbnails();
+    });
+}
+
+if (btnThumbsRegenAll) {
+    btnThumbsRegenAll.addEventListener('click', async () => {
+        btnThumbsRegenAll.disabled = true;
+        btnThumbsRegenAll.textContent = '시작 중...';
+
+        try {
+            const res = await fetch('/api/settings/thumbnails/regenerate-all', {
+                method: 'POST',
+            });
+            const data = await res.json();
+
+            if (!res.ok) {
+                throw new Error(data.error || '일괄 재생성을 시작하지 못했습니다.');
+            }
+
+            if (data.started) {
+                wasThumbsBatchRunning = true;
+                updateThumbsProgressUI(data.state);
+                showToast(`누락된 썸네일 ${data.state?.total || 0}개의 재생성을 시작했습니다.`, 'info');
+                loadMissingThumbnails({ silent: true });
+                startThumbsPolling();
+            } else {
+                showToast('재생성할 수 있는 영상이 없습니다.', 'info');
+                loadMissingThumbnails({ silent: true });
+            }
+        } catch (err) {
+            console.error('일괄 썸네일 재생성 시작 실패:', err);
+            showToast(err.message || '일괄 재생성을 시작하지 못했습니다.', 'error');
+            loadMissingThumbnails({ silent: true });
         }
     });
 }

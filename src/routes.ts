@@ -7,7 +7,16 @@ import db from './db';
 import crypto from 'crypto';
 import { VideoRecord } from './types';
 import { getConfig, saveConfig } from './config';
-import { startScanner, stopScanner, getFileAddedAt, getDirModifiedAt } from './scanner';
+import {
+    startScanner,
+    stopScanner,
+    getFileAddedAt,
+    getDirModifiedAt,
+    getMissingThumbnailVideos,
+    regenerateVideoThumbnail,
+    startBatchThumbnailRegeneration,
+    getThumbnailRegenState,
+} from './scanner';
 import { getFfmpegPath, getFfmpegInfo, checkLatestRelease, updateFfmpeg, getUpdateState, onFfmpegUpdated } from './setup-ffmpeg';
 import { getLogs, clearLogs, logFfmpeg, LogFilterCategory } from './logger';
 
@@ -553,6 +562,62 @@ router.delete('/settings/logs', (req, res) => {
     const category = parseLogCategory(req.query.category);
     clearLogs(category);
     res.json({ success: true, ...getLogs({ category }) });
+});
+
+// ─── API: 썸네일 누락 영상 조회 및 재생성 ───
+router.get('/settings/thumbnails/missing', (req, res) => {
+    try {
+        const result = getMissingThumbnailVideos();
+        res.json({
+            ...result,
+            regenState: getThumbnailRegenState(),
+        });
+    } catch (e: any) {
+        console.error('썸네일 누락 목록 조회 실패:', e);
+        res.status(500).json({ error: '썸네일 누락 목록을 불러오지 못했습니다.' });
+    }
+});
+
+router.get('/settings/thumbnails/status', (req, res) => {
+    res.json(getThumbnailRegenState());
+});
+
+router.post('/settings/thumbnails/regenerate/:id', async (req, res) => {
+    const videoId = parseInt(req.params.id, 10);
+    if (isNaN(videoId) || videoId <= 0) {
+        return res.status(400).json({ error: '유효하지 않은 영상 ID입니다.' });
+    }
+
+    try {
+        const result = await regenerateVideoThumbnail(videoId);
+        res.json({ success: true, ...result });
+    } catch (e: any) {
+        const status = typeof e?.statusCode === 'number' ? e.statusCode : 500;
+        res.status(status).json({
+            success: false,
+            error: e?.message || '썸네일 재생성에 실패했습니다.',
+        });
+    }
+});
+
+router.post('/settings/thumbnails/regenerate-all', (req, res) => {
+    try {
+        const result = startBatchThumbnailRegeneration();
+        if (result.alreadyRunning) {
+            return res.status(409).json({
+                error: '이미 썸네일 일괄 재생성이 진행 중입니다.',
+                state: result.state,
+            });
+        }
+        res.json({
+            success: true,
+            started: result.started,
+            state: result.state,
+        });
+    } catch (e: any) {
+        console.error('썸네일 일괄 재생성 시작 실패:', e);
+        res.status(500).json({ error: e?.message || '썸네일 일괄 재생성을 시작하지 못했습니다.' });
+    }
 });
 
 router.get('/system-browse', (req, res) => {

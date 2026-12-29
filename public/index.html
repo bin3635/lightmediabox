@@ -99,6 +99,7 @@
                 <div class="settings-tabs">
                     <button class="settings-tab active" data-target="settings-account">계정</button>
                     <button class="settings-tab" data-target="settings-library">라이브러리</button>
+                    <button class="settings-tab" data-target="settings-thumbnails">썸네일</button>
                     <button class="settings-tab" data-target="settings-ffmpeg">FFmpeg</button>
                     <button class="settings-tab" data-target="settings-transcoding">트랜스코딩</button>
                     <button class="settings-tab" data-target="settings-speedtest">속도 측정</button>
@@ -175,6 +176,42 @@
                         <div style="margin-top: 24px;">
                             <button class="btn-primary btn-settings-save">변경사항 저장</button>
                         </div>
+                    </div>
+                </div>
+
+                <!-- 썸네일 관리 패널 -->
+                <div id="settings-thumbnails" class="settings-pane">
+                    <div class="thumbs-header">
+                        <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+                            <h3 style="margin: 0;">썸네일 관리</h3>
+                            <span id="thumbs-status-badge" class="ffmpeg-badge badge-checking">확인 중...</span>
+                        </div>
+                    </div>
+
+                    <div style="font-size: 13px; color: rgba(255,255,255,0.6); line-height: 1.5; margin-bottom: 16px;">
+                        썸네일이 생성되지 않은 영상을 확인하고 개별 또는 일괄로 다시 생성할 수 있습니다.
+                    </div>
+
+                    <div class="thumbs-toolbar">
+                        <div id="thumbs-summary" class="thumbs-summary">불러오는 중...</div>
+                        <div class="thumbs-actions">
+                            <button type="button" id="btn-thumbs-refresh" class="btn-secondary thumbs-action-btn">새로고침</button>
+                            <button type="button" id="btn-thumbs-regen-all" class="btn-primary thumbs-action-btn" disabled>전체 재생성</button>
+                        </div>
+                    </div>
+
+                    <div id="thumbs-progress-container" class="ffmpeg-progress-box" style="display: none; margin-bottom: 14px;">
+                        <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 8px;">
+                            <span id="thumbs-progress-status" class="thumbs-progress-status">준비 중...</span>
+                            <span id="thumbs-progress-count" class="thumbs-progress-count">0%</span>
+                        </div>
+                        <div class="ffmpeg-progress-bar-wrap">
+                            <div id="thumbs-progress-bar" class="ffmpeg-progress-bar" style="width: 0%;"></div>
+                        </div>
+                    </div>
+
+                    <div id="thumbs-missing-list" class="thumbs-missing-list">
+                        <div class="thumbs-empty">불러오는 중...</div>
                     </div>
                 </div>
 
